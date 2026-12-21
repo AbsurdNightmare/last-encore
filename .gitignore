@@ -1,0 +1,5 @@
+.godot/
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
