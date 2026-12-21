@@ -499,7 +499,7 @@ const BOSSES := [
 	},
 ]
 
-const ARENA := Rect2(34.0, 84.0, 1212.0, 580.0)
+const ARENA := Rect2(34.0, 84.0, 1212.0, 1212.0)
 
 # Draw order / reward card geometry (1280 × 720 design space).
 const MENU_CARD_W := 352.0

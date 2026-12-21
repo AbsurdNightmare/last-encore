@@ -23,10 +23,10 @@ const WEAPON_GLYPH = {
 	"hat": "帽", "program": "单", "umbrella": "伞", "ladle": "勺",
 	"salute": "枪",
 }
-const ROOM_GAP_X := 156.0
-const ROOM_GAP_Y := 184.0
+const ROOM_GAP_X := 336.0
+const ROOM_GAP_Y := 392.0
 const CELL_W := 1212.0 + ROOM_GAP_X
-const CELL_H := 580.0 + ROOM_GAP_Y
+const CELL_H := 1212.0 + ROOM_GAP_Y
 const CORRIDOR_HALF := 90.0
 const WINDOW_RESOLUTIONS := [Vector2i(1280, 720), Vector2i(1440, 810), Vector2i(1600, 900), Vector2i(1920, 1080)]
 
@@ -95,7 +95,7 @@ var f_sans: SystemFont
 var f_display: SystemFont
 var f_mono: SystemFont
 var ui_style: StyleBoxFlat
-var camera_center := Vector2(640.0, 374.0)
+var camera_center := Vector2(640.0, 690.0)
 var dust: Array = []
 var audio_players: Array = []
 var sfx_last_variant: Dictionary = {}
@@ -1696,13 +1696,15 @@ func _in_door_zone(dir: Vector2i, p: Vector2) -> bool:
 
 
 func _door_arrival(travel_dir: Vector2i) -> Vector2:
+	# 相对房间左上角的落点；_enter_room 会再加上本房间的 rect.position。
+	var half: Vector2 = ARENA.size * 0.5
 	if travel_dir == Vector2i(0, -1):
-		return Vector2(640.0, ARENA.end.y - 82.0)
+		return Vector2(half.x, ARENA.size.y - 82.0)
 	if travel_dir == Vector2i(0, 1):
-		return Vector2(640.0, ARENA.position.y + 104.0)
+		return Vector2(half.x, 104.0)
 	if travel_dir == Vector2i(1, 0):
-		return Vector2(ARENA.position.x + 86.0, 374.0)
-	return Vector2(ARENA.end.x - 86.0, 374.0)
+		return Vector2(86.0, half.y)
+	return Vector2(ARENA.size.x - 86.0, half.y)
 
 
 func _exit_under_player() -> Dictionary:
@@ -2787,6 +2789,11 @@ func _pick_spawn_point() -> Vector2:
 			if e.pos.distance_to(p) < 64.0:
 				ok = false
 				break
+		if ok:
+			for hazard in room_pillars.get(room_i, []) + room_spikes.get(room_i, []):
+				if p.distance_to(hazard.pos) < float(hazard.radius) + 30.0:
+					ok = false
+					break
 		if ok:
 			return p
 	return Vector2(rect.position.x + 206.0 + (enemies.size() % 4) * 250.0, rect.position.y + 190.0)

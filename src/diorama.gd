@@ -3285,9 +3285,9 @@ func _rebuild_stage(fi: int) -> void:
 
 	# Connected floor: one slab and one brass lip per room, real corridors between.
 	var cols := 7
-	var rows := 5
-	var rw := 1212.0 * SCALE
-	var rh := 580.0 * SCALE
+	var rows := 7
+	var rw := D.ARENA.size.x * SCALE
+	var rh := D.ARENA.size.y * SCALE
 	var tile_w := rw / float(cols)
 	var tile_d := rh / float(rows)
 	var light_col: Color = f.floor_a.lerp(f.floor_b, 0.22).lightened(0.035)
