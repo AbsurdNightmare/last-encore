@@ -394,7 +394,7 @@ const ENEMY_BASE := {
 	"ribbon_dancer": {"name": "缎带舞伶", "kind": "silkpull", "hp": 58.0, "speed": 75.0, "radius": 19.0, "contact": 0.0, "dash": 6.0, "bullet": 6.0},
 	"fan_duchess": {"name": "羽扇贵妇", "kind": "usher", "hp": 45.0, "speed": 84.0, "radius": 18.0, "contact": 0.0, "dash": 0.0, "bullet": 11.0},
 	"mirror_waiter": {"name": "镜面侍者", "kind": "mirrorservant", "hp": 70.0, "speed": 50.0, "radius": 23.0, "contact": 0.0, "dash": 0.0, "bullet": 8.0},
-	"champagne_muse": {"name": "香槟缪斯", "kind": "dancer", "hp": 70.0, "speed": 66.0, "radius": 19.0, "contact": 0.0, "dash": 14.0, "bullet": 5.0},
+	"champagne_muse": {"name": "香槟缪斯", "kind": "dancer", "hp": 70.0, "speed": 66.0, "radius": 19.0, "contact": 0.0, "dash": 14.0, "bullet": 0.0},
 	# ⑥ 月下花台
 	"briar_ravager": {"name": "荆棘花童", "kind": "heckler", "hp": 46.0, "speed": 110.0, "radius": 18.0, "contact": 10.0, "dash": 0.0, "bullet": 5.0},
 	"moth_puppet": {"name": "逐月木偶", "kind": "puppet", "hp": 56.0, "speed": 84.0, "radius": 18.0, "contact": 0.0, "dash": 12.0, "bullet": 0.0},

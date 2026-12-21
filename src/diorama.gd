@@ -2704,7 +2704,18 @@ func _sync_enemy_pose(e: Dictionary, rig: Node3D, base: float, sim: float, uid: 
 			rig.rotation.z = sin(sim * 2.8 + float(uid)) * 0.085
 			rig.rotation.x = 0.15
 	elif kind == "dancer":
-		if ai == "warning":
+		if String(e.get("species", "")) == "champagne_muse":
+			if ai == "muse_wind":
+				var muse_wind: float = 1.0 - clampf(float(e.ai_t) / 0.42, 0.0, 1.0)
+				rig.rotation.x = 0.16 * muse_wind
+				rig.rotation.z = sin(sim * (15.0 + 25.0 * muse_wind) + float(uid)) * 0.04 * muse_wind
+			elif ai == "muse_dash":
+				rig.rotation.x = 0.29
+				rig.rotation.z = sin(sim * 24.0 + float(uid)) * 0.035
+			elif ai == "muse_recover":
+				rig.rotation.x = 0.23
+				rig.rotation.z = sin(sim * 3.4 + float(uid)) * 0.115
+		elif ai == "warning":
 			rig.rotation.y = sin(sim * 15.0 + float(uid)) * 0.065
 			rig.rotation.z = sin(sim * 23.0 + float(uid)) * 0.048
 		elif ai == "whirl":
@@ -2915,6 +2926,15 @@ func _sync_enemies() -> void:
 		elif String(e.kind) == "silkpull" and String(e.ai) == "rest" and not e.dead:
 			# 空钩后的委顿不是头顶光环：整个人像泄了气的丝团一样塌下去。
 			rig.scale = Vector3(1.04, 0.91 + 0.025 * sin(sim * 4.0 + float(uid)), 1.02)
+		elif String(e.get("species", "")) == "champagne_muse" and String(e.ai) in ["muse_wind", "muse_dash", "muse_recover"] and not e.dead:
+			# 香槟缪斯只突进一次：下蹲蓄势，前倾收身冲出，再塌肩喘息。
+			if String(e.ai) == "muse_wind":
+				var muse_wind: float = 1.0 - clampf(float(e.ai_t) / 0.42, 0.0, 1.0)
+				rig.scale = Vector3(1.0 + 0.06 * muse_wind, 1.0 - 0.12 * muse_wind, 1.0 + 0.06 * muse_wind)
+			elif String(e.ai) == "muse_dash":
+				rig.scale = Vector3(0.88, 1.12, 0.88)
+			else:
+				rig.scale = Vector3(1.04, 0.90 + 0.025 * sin(sim * 4.0 + float(uid)), 1.02)
 		else:
 			rig.scale = Vector3.ONE
 		rig.position.y = bob_world / maxf(float(v.base), 0.01)
@@ -2950,7 +2970,7 @@ func _sync_enemies() -> void:
 				warn_r = float(e.radius) + 21.0
 				warn_col = Color("#4fd7ff").lightened(0.12)
 				warn_alpha = 0.84 + 0.12 * sin(sim * 4.4 + float(uid))
-			elif kind_s in ["sandbag", "dancer", "mirrorservant"] and ai_s in ["lift", "recover", "lowered"]:
+			elif (kind_s in ["sandbag", "dancer", "mirrorservant"] and ai_s in ["lift", "recover", "lowered"]) or (kind_s == "dancer" and ai_s == "muse_recover"):
 				# 地面金圈只留给需要主动抢身位的破绽；吊伶空钩用垂头垂丝的动作表达。
 				var weak_radii := {"sandbag": 22.0, "dancer": 25.0, "mirrorservant": 21.0}
 				warn_r = float(e.radius) + float(weak_radii[kind_s])

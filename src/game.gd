@@ -5812,7 +5812,7 @@ func _damage_enemy(e: Dictionary, amount: float, color: Color = Color(0, 0, 0, 0
 			_add_float(e.pos + Vector2(0.0, -e.radius - 29.0), "镜面偏折 · 绕背打满", D.GUILE_COLOR.lightened(0.18), 15, 0.72, 24.0)
 	if e.kind == "puppet" and bool(e.get("whiffed", false)):
 		amount_f *= 1.25
-	if e.kind == "dancer" and String(e.ai) == "recover":
+	if e.kind == "dancer" and String(e.ai) in ["recover", "muse_recover"]:
 		amount_f *= 1.25
 	if String(e.species) == "wisteria_maid" and String(e.ai) == "vine_recover":
 		amount_f *= 1.5
@@ -9944,18 +9944,30 @@ func _th_champagne_muse(e: Dictionary, dir: Vector2, d: float, sp: float, dt: fl
 	match String(e.ai):
 		"chase":
 			e.attack_t = maxf(0.0, float(e.attack_t) - dt)
-			_themed_approach(e, dir, d, sp, dt, 250.0)
-			if float(e.attack_t) <= 0.0 and d <= 525.0:
-				var center: Vector2 = Vector2(player.pos)
-				var v0: Vector2 = _enemy_clamp(center, e.radius)
-				var v1: Vector2 = _enemy_clamp(center + dir.rotated(-PI / 6.0) * 160.0, e.radius)
-				var v2: Vector2 = _enemy_clamp(center + dir.rotated(PI / 6.0) * 160.0, e.radius)
-				e.muse_points = [v0, v1, v2]
-				e.muse_stage = 0
+			_themed_approach(e, dir, d, sp, dt, 170.0)
+			var reach: float = float(e.radius) + float(player.radius) - 2.0
+			if float(e.attack_t) <= 0.0 and d <= 160.0 + reach:
+				var start: Vector2 = Vector2(e.pos)
+				var target: Vector2 = _enemy_clamp(start + dir * 160.0, e.radius)
+				var travel: Vector2 = target - start
+				var axis: Vector2 = travel.normalized() if travel.length_squared() > 0.01 else dir
+				e.muse_target = target
+				e.muse_axis = axis
+				e.dir = axis
 				e.ai = "muse_wind"
 				e.ai_t = 0.42
+				if travel.length_squared() > 0.01:
+					# 用横扫整段突进胶囊的警戒带；单次，伤害仍由下方逐帧接触判定。
+					_enemy_fx_add("cross", start - axis * reach, 0.42, 0.17, 0.17, 0.0,
+						e.color.lightened(0.18), {"ang": axis.angle(), "arms": 1,
+							"length": travel.length() + reach * 2.0, "halfwidth": reach})
+				else:
+					_enemy_fx_add("circle", start, 0.42, 0.17, 0.17, 0.0,
+						e.color.lightened(0.18), {"radius": reach})
+				_play_sfx("warn", 0.86, -13.0)
 		"muse_wind":
 			e.ai_t -= dt
+			e.dir = e.muse_axis
 			if e.ai_t <= 0.0:
 				e.dash_from = e.pos
 				e.ai = "muse_dash"
@@ -9965,35 +9977,17 @@ func _th_champagne_muse(e: Dictionary, dir: Vector2, d: float, sp: float, dt: fl
 		"muse_dash":
 			e.ai_t -= dt
 			var mt: float = clampf(1.0 - float(e.ai_t) / 0.17, 0.0, 1.0)
-			e.pos = Vector2(e.dash_from).lerp(Vector2(e.muse_points[int(e.muse_stage)]), mt)
+			e.dir = e.muse_axis
+			e.pos = Vector2(e.dash_from).lerp(Vector2(e.muse_target), mt)
 			e.air_h = sin(mt * PI) * 0.24
 			if not bool(e.get("muse_dash_hit", false)) and e.pos.distance_to(player.pos) <= e.radius + player.radius - 2.0:
 				if _damage_player(e.dash_dmg, e.pos):
 					e.muse_dash_hit = true
 			if e.ai_t <= 0.0:
-				e.pos = e.muse_points[int(e.muse_stage)]
+				e.pos = e.muse_target
 				e.air_h = 0.0
-				var cnt: int = 7
-				var off: float = float(e.phase) + float(e.muse_stage) * 0.31
-				for k in range(cnt):
-					var a: float = off + TAU * float(k) / float(cnt)
-					_enemy_bullet(e.pos + Vector2.from_angle(a) * (e.radius + 10.0), Vector2.from_angle(a) * 188.0,
-						float(e.bullet_dmg) * 0.82, 8.0, e.color.lightened(0.12), false, "bubble")
-				_play_sfx("firework", 1.05, -11.0)
-				e.muse_stage = int(e.muse_stage) + 1
-				if int(e.muse_stage) >= 3:
-					e.ai = "muse_recover"
-					e.ai_t = 0.52
-				else:
-					e.ai = "muse_turn"
-					e.ai_t = 0.24
-		"muse_turn":
-			e.ai_t -= dt
-			if e.ai_t <= 0.0:
-				e.dash_from = e.pos
-				e.ai = "muse_dash"
-				e.ai_t = 0.17
-				e.muse_dash_hit = false
+				e.ai = "muse_recover"
+				e.ai_t = 0.52
 		"muse_recover":
 			e.ai_t -= dt
 			if e.ai_t <= 0.0:
