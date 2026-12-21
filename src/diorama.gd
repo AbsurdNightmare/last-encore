@@ -2975,6 +2975,7 @@ var p_mesh: SphereMesh
 var e_mesh: SphereMesh
 var chrono_wheel_views: Array = []
 var wand_beam_views: Array = []
+var jz_strike_views: Array = []
 const WAND_TIP_HEIGHT := 1.057 * 1.22
 
 
@@ -3004,61 +3005,146 @@ func _make_chrono_wheel() -> Dictionary:
 
 
 func _make_wand_beam() -> Dictionary:
-	# v1.14 惊蛰: a volumetric cyan laser plus two independent jagged lightning
-	# filaments. It starts at the baton tip in the performer's left hand.
+	# v1.15 惊蛰: one continuous, camera-readable plasma ribbon with forks and
+	# a hot core. The old rows of boxes made a blocky column at beam length.
 	var root := Node3D.new()
 	root.name = "WandLightning"
 	actors.add_child(root)
 	root.visible = false
-	var core_mat := _m(Color("#f2feff"), 0.25, 0.0, 2.6)
-	core_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var parts: Dictionary = _make_lightning_mesh(root, true)
 	var glow_mat := StandardMaterial3D.new()
 	glow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	glow_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	glow_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	glow_mat.albedo_color = Color(0.22, 0.85, 1.0, 0.30)
-	var bolt_mat := StandardMaterial3D.new()
-	bolt_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	bolt_mat.albedo_color = Color("#9eefff")
-	var hot_mat := StandardMaterial3D.new()
-	hot_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	hot_mat.albedo_color = Color("#fffbe0")
-	var core := _mi(root, _box(Vector3(0.042, 0.042, 1.0)), core_mat)
-	var sheath := _mi(root, _box(Vector3(0.18, 0.16, 1.0)), glow_mat)
-	core.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	sheath.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var bolts: Array = []
-	var hot: Array = []
-	for i in range(9):
-		var bm := _mi(root, _box(Vector3(0.030, 0.030, 1.0)), bolt_mat)
-		bm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		bolts.append(bm)
-		var hm := _mi(root, _box(Vector3(0.019, 0.019, 1.0)), hot_mat)
-		hm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		hot.append(hm)
+	glow_mat.no_depth_test = true
+	glow_mat.albedo_color = Color(0.30, 0.82, 1.0, 0.70)
+	var tip_mat := StandardMaterial3D.new()
+	tip_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	tip_mat.albedo_color = Color("#f4feff")
 	var head := _mi(root, _sph(0.10, 14), glow_mat)
-	var tip := _mi(root, _sph(0.065, 15), core_mat)
+	var tip := _mi(root, _sph(0.058, 15), tip_mat)
 	head.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	tip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	return {"root": root, "core": core, "sheath": sheath, "bolts": bolts, "hot": hot,
-		"head": head, "tip": tip, "core_mat": core_mat, "glow_mat": glow_mat,
-		"bolt_mat": bolt_mat, "hot_mat": hot_mat}
+	return {"root": root, "mesh": parts.mesh, "light": parts.light,
+		"head": head, "tip": tip, "glow_mat": glow_mat}
 
 
-func _shape_wand_bolt(parts: Array, rng: RandomNumberGenerator, length: float, amplitude: float) -> void:
-	var prev := Vector3.ZERO
-	var n: int = parts.size()
-	for i in range(n):
-		var pt := Vector3(rng.randf_range(-amplitude, amplitude),
-			rng.randf_range(-amplitude * 0.32, amplitude * 0.32), length * float(i + 1) / float(n))
-		if i == n - 1:
-			pt = Vector3(0.0, 0.0, length)
-		var seg := pt - prev
-		var mi: MeshInstance3D = parts[i]
-		mi.position = (prev + pt) * 0.5
-		mi.scale = Vector3(1.0, 1.0, maxf(seg.length(), 0.008))
-		mi.rotation = Vector3(-atan2(seg.y, sqrt(seg.x * seg.x + seg.z * seg.z)), atan2(seg.x, seg.z), 0.0)
-		prev = pt
+func _make_lightning_mesh(root: Node3D, has_light: bool) -> Dictionary:
+	# ImmediateMesh is rebuilt every frame: the held beam and every sky strike
+	# are polylines with real 3D vertices, not a stack of box primitives. Additive
+	# vertex-alpha ribbons give a white-hot core, a soft outer aura and tapered
+	# ends. Only the tiny spark nodes below use ordinary meshes.
+	var mesh := ImmediateMesh.new()
+	var mi := MeshInstance3D.new()
+	mi.name = "LightningRibbons"
+	mi.mesh = mesh
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.vertex_color_use_as_albedo = true
+	mat.no_depth_test = true
+	mat.albedo_color = Color(1.0, 1.0, 1.0, 1.0)
+	mi.material_override = mat
+	root.add_child(mi)
+	var light: OmniLight3D = null
+	if has_light:
+		light = OmniLight3D.new()
+		light.name = "LightningLight"
+		light.light_color = Color("#7bd8ff")
+		light.omni_range = 2.8
+		light.light_energy = 0.0
+		light.shadow_enabled = false
+		root.add_child(light)
+	return {"mesh": mesh, "mi": mi, "mat": mat, "light": light}
+
+
+func _append_lightning_ribbon(mesh: ImmediateMesh, pts: PackedVector3Array, side: Vector3,
+		half_width: float, core: Color, edge: Color, fade: float) -> void:
+	var n: int = pts.size()
+	if n < 2:
+		return
+	for i in range(n - 1):
+		var a: Vector3 = pts[i]
+		var b: Vector3 = pts[i + 1]
+		var seg: Vector3 = b - a
+		if seg.length_squared() < 0.00001:
+			continue
+		var dir: Vector3 = seg.normalized()
+		var right: Vector3 = side - dir * side.dot(dir)
+		if right.length_squared() < 0.0001:
+			right = dir.cross(Vector3.UP)
+		if right.length_squared() < 0.0001:
+			continue
+		right = right.normalized()
+		var wa: float = half_width * (0.26 + 0.74 * sin(PI * float(i) / float(n - 1)))
+		var wb: float = half_width * (0.26 + 0.74 * sin(PI * float(i + 1) / float(n - 1)))
+		for band in range(2):
+			var ca: Color = (edge if band == 0 else core)
+			var cb: Color = (core if band == 0 else edge)
+			ca.a *= fade
+			cb.a *= fade
+			var u0: float = -1.0 if band == 0 else 0.0
+			var u1: float = 0.0 if band == 0 else 1.0
+			var va0: Vector3 = a + right * wa * u0
+			var va1: Vector3 = a + right * wa * u1
+			var vb0: Vector3 = b + right * wb * u0
+			var vb1: Vector3 = b + right * wb * u1
+			mesh.surface_set_color(ca)
+			mesh.surface_add_vertex(va0)
+			mesh.surface_set_color(cb)
+			mesh.surface_add_vertex(va1)
+			mesh.surface_add_vertex(vb1)
+			mesh.surface_set_color(ca)
+			mesh.surface_add_vertex(va0)
+			mesh.surface_add_vertex(vb1)
+			mesh.surface_set_color(cb)
+			mesh.surface_add_vertex(vb0)
+
+
+func _draw_wand_lightning(v: Dictionary, length: float, wc: Color,
+		rng: RandomNumberGenerator, fade: float) -> void:
+	var mesh: ImmediateMesh = v["mesh"]
+	mesh.clear_surfaces()
+	mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+	var segs: int = 16
+	var trunk := PackedVector3Array()
+	for i in range(segs + 1):
+		var t: float = float(i) / float(segs)
+		var env: float = sin(PI * t)
+		var jitter := Vector3(rng.randf_range(-0.16, 0.16) * env,
+			rng.randf_range(-0.065, 0.065) * env, 0.0)
+		if i == 0 or i == segs:
+			jitter = Vector3.ZERO
+		trunk.append(Vector3(0.0, 0.0, length * t) + jitter)
+	var halo_center := Color(wc.r, wc.g, wc.b, 0.28)
+	var halo_edge := Color(wc.r, wc.g, wc.b, 0.0)
+	var core_center := Color(0.94, 0.995, 1.0, 1.0)
+	var core_edge := Color(wc.r, wc.g, wc.b, 0.22)
+	for side in [Vector3.RIGHT, Vector3.UP]:
+		_append_lightning_ribbon(mesh, trunk, side, 0.19, halo_center, halo_edge, fade)
+		_append_lightning_ribbon(mesh, trunk, side, 0.054, core_center, core_edge, fade)
+	for k in range(3):
+		var idx: int = int(rng.randf_range(3.0, float(segs - 4)))
+		var base: Vector3 = trunk[idx]
+		var branch_len: float = minf(length * 0.28, 2.2)
+		if branch_len < 0.25:
+			continue
+		var sign_x: float = 1.0 if rng.randf() < 0.5 else -1.0
+		var branch := PackedVector3Array()
+		branch.append(base)
+		for j in range(1, 4):
+			var bf: float = float(j) / 3.0
+			branch.append(base + Vector3(sign_x * rng.randf_range(0.25, 0.52) * branch_len * bf,
+				rng.randf_range(-0.18, 0.18) * branch_len * bf,
+				rng.randf_range(0.60, 0.92) * branch_len * bf)
+				+ Vector3(rng.randf_range(-0.025, 0.025), rng.randf_range(-0.025, 0.025), 0.0))
+		for side in [Vector3.RIGHT, Vector3.UP]:
+			_append_lightning_ribbon(mesh, branch, side, 0.082, halo_center, halo_edge, fade * 0.75)
+			_append_lightning_ribbon(mesh, branch, side, 0.026, core_center, core_edge, fade * 0.92)
+	mesh.surface_end()
 
 
 func _sync_wand_beams() -> void:
@@ -3084,34 +3170,104 @@ func _sync_wand_beams() -> void:
 		var rem: float = clampf(float(b.get("life", 0.0)) / maxf(float(b.get("max_life", 0.20)), 0.01), 0.0, 1.0)
 		var pulse: float = 0.88 + 0.12 * sin(float(game.anim_time) * 55.0 + float(b.get("rot", 0.0)) * 3.0)
 		var wc: Color = b.get("color", Color("#55d7ee"))
-		var core: MeshInstance3D = v["core"]
-		core.position = Vector3(0.0, 0.0, length * 0.5)
-		core.scale = Vector3(1.0 + 0.25 * (1.0 - rem), 1.0 + 0.25 * (1.0 - rem), length)
-		(core.material_override as StandardMaterial3D).albedo_color = wc.lightened(0.78)
-		var sheath: MeshInstance3D = v["sheath"]
-		sheath.position = Vector3(0.0, 0.0, length * 0.5)
-		sheath.scale = Vector3(pulse, pulse, length)
 		var gm: StandardMaterial3D = v["glow_mat"]
-		gm.albedo_color = Color(wc.r * 0.55, wc.g * 0.9, wc.b, (0.20 + 0.14 * rem) * pulse)
+		gm.albedo_color = Color(wc.r, wc.g, wc.b, (0.52 + 0.24 * rem) * pulse)
 		(v["head"] as MeshInstance3D).position = Vector3(0.0, 0.0, length)
 		(v["head"] as MeshInstance3D).scale = Vector3.ONE * (0.85 + 0.28 * rem)
 		(v["tip"] as MeshInstance3D).position = Vector3.ZERO
 		(v["tip"] as MeshInstance3D).scale = Vector3.ONE * pulse
 		var rng := RandomNumberGenerator.new()
-		rng.seed = int(b.get("seed", 0)) + int(float(b.get("age", 0.0)) * 48.0) * 977
-		_shape_wand_bolt(v["bolts"], rng, length, 0.13)
-		_shape_wand_bolt(v["hot"], rng, length, 0.045)
-		var bolt_mat: StandardMaterial3D = v["bolt_mat"]
-		bolt_mat.albedo_color = wc.lightened(0.45)
-		bolt_mat.emission_enabled = true
-		bolt_mat.emission = wc
-		bolt_mat.emission_energy_multiplier = 1.3 + 1.6 * rem
-		var hm: StandardMaterial3D = v["hot_mat"]
-		hm.emission_enabled = true
-		hm.emission = Color("#e9fcff")
-		hm.emission_energy_multiplier = 2.2 + 1.2 * rem
+		rng.seed = int(b.get("seed", 0)) + int(float(b.get("age", 0.0)) * 72.0) * 977
+		var fade: float = clampf(rem * 1.35, 0.0, 1.0) * (0.86 + 0.14 * pulse)
+		_draw_wand_lightning(v, length, wc, rng, fade)
+		var light: OmniLight3D = v["light"]
+		light.position = Vector3(0.0, 0.08, length * 0.46)
+		light.light_energy = 1.5 * fade
 	for i in range(count, wand_beam_views.size()):
 		(wand_beam_views[i]["root"] as Node3D).visible = false
+		(wand_beam_views[i]["light"] as OmniLight3D).light_energy = 0.0
+
+
+func _make_jz_strike_view() -> Dictionary:
+	var root := Node3D.new()
+	root.name = "JzSkyStrike"
+	actors.add_child(root)
+	root.visible = false
+	var parts: Dictionary = _make_lightning_mesh(root, true)
+	var light: OmniLight3D = parts.light
+	light.omni_range = 3.2
+	return {"root": root, "mesh": parts.mesh, "light": light}
+
+
+func _sync_jz_strikes() -> void:
+	var count: int = 0
+	var sim: float = float(game.anim_time)
+	for z in game.zones:
+		if String(z.get("kind", "")) != "jz_strike":
+			continue
+		var t: float = float(z.get("age", 0.0)) - float(z.get("delay", 0.0))
+		if t < 0.0 or t > 0.30:
+			continue
+		while jz_strike_views.size() <= count:
+			jz_strike_views.append(_make_jz_strike_view())
+		var v: Dictionary = jz_strike_views[count]
+		count += 1
+		var root: Node3D = v["root"]
+		var mesh: ImmediateMesh = v["mesh"]
+		root.visible = true
+		root.position = w3(z.pos)
+		root.rotation = Vector3.ZERO
+		var rng := RandomNumberGenerator.new()
+		rng.seed = int(z.get("seed", 0)) + int(t * 88.0) * 1931
+		var wc: Color = z.get("color", Color("#7fc3f0"))
+		var fade: float = clampf(1.0 - t / 0.30, 0.0, 1.0)
+		fade = sqrt(fade) * (0.78 + 0.22 * sin(sim * 52.0 + float(z.get("spin", 0.0))))
+		var segs: int = 17
+		var top: float = 3.15
+		var trunk := PackedVector3Array()
+		for i in range(segs + 1):
+			var u: float = float(i) / float(segs)
+			var env: float = sin(PI * u)
+			var jitter := Vector3(rng.randf_range(-0.20, 0.20) * env,
+				0.0, rng.randf_range(-0.20, 0.20) * env)
+			if i == 0:
+				jitter = Vector3(rng.randf_range(-0.16, 0.16), 0.0, rng.randf_range(-0.16, 0.16))
+			if i == segs:
+				jitter = Vector3.ZERO
+			trunk.append(Vector3(0.0, lerpf(top, 0.045, u), 0.0) + jitter)
+		mesh.clear_surfaces()
+		mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+		var halo_center := Color(wc.r, wc.g, wc.b, 0.32)
+		var halo_edge := Color(wc.r, wc.g, wc.b, 0.0)
+		var core_center := Color(0.94, 0.995, 1.0, 1.0)
+		var core_edge := Color(wc.r, wc.g, wc.b, 0.22)
+		for side in [Vector3.RIGHT, Vector3.FORWARD]:
+			_append_lightning_ribbon(mesh, trunk, side, 0.24, halo_center, halo_edge, fade)
+			_append_lightning_ribbon(mesh, trunk, side, 0.074, core_center, core_edge, fade)
+		for k in range(4):
+			var idx: int = int(rng.randf_range(3.0, float(segs - 4)))
+			var base: Vector3 = trunk[idx]
+			var branch_len: float = rng.randf_range(0.45, 0.9)
+			var sign_x: float = 1.0 if rng.randf() < 0.5 else -1.0
+			var branch := PackedVector3Array()
+			branch.append(base)
+			for j in range(1, 4):
+				var bf: float = float(j) / 3.0
+				branch.append(base + Vector3(sign_x * rng.randf_range(0.25, 0.52) * branch_len * bf,
+					rng.randf_range(0.16, 0.35) * branch_len * bf,
+					rng.randf_range(-0.30, 0.30) * branch_len * bf)
+					+ Vector3(rng.randf_range(-0.02, 0.02), 0.0, rng.randf_range(-0.02, 0.02)))
+			for side in [Vector3.RIGHT, Vector3.FORWARD]:
+				_append_lightning_ribbon(mesh, branch, side, 0.105, halo_center, halo_edge, fade * 0.72)
+				_append_lightning_ribbon(mesh, branch, side, 0.030, core_center, core_edge, fade * 0.90)
+		mesh.surface_end()
+		var light: OmniLight3D = v["light"]
+		light.position = Vector3(0.0, 0.55, 0.0)
+		light.light_energy = 3.2 * fade
+		light.light_color = wc.lightened(0.2)
+	for i in range(count, jz_strike_views.size()):
+		(jz_strike_views[i]["root"] as Node3D).visible = false
+		(jz_strike_views[i]["light"] as OmniLight3D).light_energy = 0.0
 
 
 func _ensure_bullet_pool(nodes: Array, mats: Array, count: int, enemy: bool) -> void:
@@ -3221,6 +3377,7 @@ func _sync_bullets() -> void:
 	for i in range(mini(eb.size(), 240), e_nodes.size()):
 		e_nodes[i].visible = false
 	_sync_wand_beams()
+	_sync_jz_strikes()
 	_hide_unused_special_bullets()
 
 
@@ -3333,6 +3490,10 @@ func _sync_zones() -> void:
 		var z: Dictionary = zs[i]
 		var v: Dictionary = zone_pool[i]
 		var root: Node3D = v.root
+		if String(z.get("kind", "")) == "jz_strike":
+			# The real lightning ribbons are synced separately below the actors.
+			root.visible = false
+			continue
 		root.visible = true
 		root.position = w3(z.pos, 0.025)
 		var r := float(z.radius) * SCALE

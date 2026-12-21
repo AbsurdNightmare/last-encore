@@ -5036,16 +5036,16 @@ func _fire_jz_wand(aim: Vector2, wd: float) -> void:
 			if _path_rank("jz_cloud") >= 2 and float(player.get("jz_cap_cd", 0.0)) <= 0.0:
 				player.jz_cap_cd = 0.16
 				_jz_wand_guard(hit_pos)
-	if _path_rank("jz_cloud") >= 1:
-		var beam_len: float = origin.distance_to(end_pos)
-		if beam_len > 12.0:
-			for frac in [0.35, 0.65, 0.95]:
-				_spawn_jz_trail(origin + dir * beam_len * frac, false)
+	var beam_len: float = origin.distance_to(end_pos)
+	if _path_rank("jz_cloud") >= 1 and beam_len > 12.0:
+		_spawn_jz_strike_volley(origin, dir, beam_len)
 	p_bullets.append({
 		"kind": "wand_laser", "vis": "wand_laser", "pos": origin, "origin": origin, "end": end_pos,
 		"age": 0.0, "life": 0.20, "max_life": 0.20, "rot": dir.angle(), "spin": 0.0,
 		"color": w.color, "base_color": w.color, "radius": width, "knock": 0.0, "damage": wd,
 		"hit_ids": {}, "hits_left": 0, "seed": fx_rng.randi_range(0, 1073741823),
+		"aim": dir, "beam_len": beam_len,
+		"target_uid": int(best.uid) if not best.is_empty() else -1,
 	})
 	_play_sfx("wand_fire", 1.0 + fx_rng.randf_range(-0.04, 0.04), -7.0)
 
@@ -5073,25 +5073,70 @@ func _find_enemy_by_uid(uid: int) -> Dictionary:
 	return {}
 
 
-func _spawn_jz_trail(at: Vector2, returning: bool) -> void:
-	zones.append({
-		"kind": "jz_wake", "pos": at, "radius": 46.0, "life": 1.5, "max_life": 1.5,
-		"tick": 0.14, "tick_rate": 0.5, "spin": fx_rng.randf_range(0.0, TAU),
-		"color": D.GUILE_COLOR, "dmg": 3.2 + _weapon_damage(_weapon()) * 0.14,
-		"marked": {}, "side": (1.0 if returning else -1.0), "age": 0.0,
-	})
+func _spawn_jz_strike_volley(origin: Vector2, dir: Vector2, beam_len: float) -> void:
+	# v1.15: the old lingering cloud wakes became these three clean sky strikes.
+	# Their order follows the shot, so the closest bolt lands first.
+	var bounds: Rect2 = _room_rect(room_i).grow(-18.0)
+	var points: Array = []
+	for frac in [0.30, 0.62, 0.94]:
+		var at: Vector2 = origin + dir * beam_len * float(frac)
+		points.append(Vector2(clampf(at.x, bounds.position.x, bounds.end.x),
+			clampf(at.y, bounds.position.y, bounds.end.y)))
+	_queue_jz_strikes(points)
 
 
-func _spawn_jz_cloud(at: Vector2) -> void:
-	zones.append({
-		"kind": "jz_cloud", "pos": at, "radius": 112.0, "life": 2.0, "max_life": 2.0,
-		"tick": 0.22, "tick_rate": 0.5, "spin": fx_rng.randf_range(0.0, TAU),
-		"color": D.GUILE_COLOR, "dmg": 4.4 + _weapon_damage(_weapon()) * 0.16,
-	})
-	_add_ring(at, 12.0, 120.0, D.GUILE_COLOR.lightened(0.18), 0.3, 3.0)
-	_burst(at, D.GUILE_COLOR.lightened(0.2), 14, 210.0, 0.42, 2.4)
-	_add_float(at + Vector2(0.0, -38.0), "雷云落下", D.GUILE_COLOR.lightened(0.2), 16, 0.58)
-	_play_sfx("thunder", 1.12, -8.0)
+func _spawn_jz_detonation_strikes(at: Vector2) -> void:
+	# Path tier three: after an arc-sign detonation, extend a short chain of
+	# three more bolts away from the caster. Strikes mark with from_cloud=true,
+	# so those added marks cannot recursively schedule another volley.
+	var dir: Vector2 = at - player.pos
+	if dir.length_squared() < 1.0:
+		dir = player.facing
+	dir = dir.normalized()
+	if dir.length_squared() < 0.5:
+		dir = Vector2.UP
+	var bounds: Rect2 = _room_rect(room_i).grow(-18.0)
+	var points: Array = []
+	for offset in [0.0, 72.0, 144.0]:
+		var p: Vector2 = at + dir * float(offset)
+		points.append(Vector2(clampf(p.x, bounds.position.x, bounds.end.x),
+			clampf(p.y, bounds.position.y, bounds.end.y)))
+	_queue_jz_strikes(points)
+
+
+func _queue_jz_strikes(points: Array) -> void:
+	var wd: float = _weapon_damage(_weapon())
+	for i in range(points.size()):
+		zones.append({
+			"kind": "jz_strike", "pos": points[i], "radius": 64.0,
+			"life": 0.48, "max_life": 0.48, "age": 0.0, "delay": 0.03 + 0.105 * float(i),
+			"triggered": false, "spin": fx_rng.randf_range(0.0, TAU), "volley": i,
+			"color": D.GUILE_COLOR, "dmg": 5.2 + wd * 0.20,
+			"seed": fx_rng.randi_range(0, 1073741823),
+		})
+
+
+func _resolve_jz_strike(z: Dictionary) -> void:
+	var at: Vector2 = z.pos
+	var hits: int = 0
+	for e in enemies.duplicate():
+		if e.dead or e.hp <= 0.0:
+			continue
+		if e.pos.distance_to(at) > float(z.radius) + float(e.radius):
+			continue
+		var dealt: float = _damage_enemy(e, float(z.dmg), D.GUILE_COLOR.lightened(0.25), false, false)
+		if dealt <= 0.0 or e.dead or e.hp <= 0.0:
+			continue
+		hits += 1
+		_apply_stun(e, 0.14)
+		_apply_storm_mark(e, true)
+	_burst(at, D.GUILE_COLOR.lightened(0.32), 10, 280.0, 0.30, 2.5)
+	_burst(at, D.CREAM, 5, 190.0, 0.24, 2.0)
+	screen_flash = maxf(screen_flash, 0.30)
+	flash_color = D.GUILE_COLOR.lightened(0.16)
+	_play_sfx("raw_zap", 1.25 + 0.045 * float(z.get("volley", 0)), -8.0)
+	if int(z.get("volley", 0)) == 2:
+		_play_sfx("thunder", 1.15, -21.0)
 
 
 func _jz_wand_guard(at: Vector2) -> void:
@@ -5640,7 +5685,7 @@ func _storm_detonate(center_e: Dictionary, allow_cloud: bool = true) -> void:
 				other.storm_marks = mini(3, int(other.get("storm_marks", 0)) + 1)
 				other.storm_t = 6.0
 	if allow_cloud and _path_rank("jz_cloud") >= 3:
-		_spawn_jz_cloud(at)
+		_spawn_jz_detonation_strikes(at)
 
 
 func _tempest_strike() -> void:
@@ -6258,7 +6303,18 @@ func _update_player_bullets(dt: float) -> void:
 		var remove_it = false
 		if b.kind == "wand_laser":
 			# Visual-only record: damage/slow/marks were resolved when the beam
-			# was fired. It never chases, bounces, pierces or knocks.
+			# was fired. Refresh its geometry every frame so the arc remains
+			# attached to the moving wand instead of hanging in old screen space.
+			var aim: Vector2 = b.get("aim", Vector2.from_angle(float(b.rot)))
+			var hand_aim: Vector2 = player.facing.normalized()
+			if hand_aim.length_squared() < 0.5:
+				hand_aim = aim
+			b.origin = _jz_wand_tip(hand_aim)
+			var target: Dictionary = _find_enemy_by_uid(int(b.get("target_uid", -1))) if int(b.get("target_uid", -1)) >= 0 else {}
+			if not target.is_empty() and not bool(target.get("dead", false)) and float(target.get("hp", 0.0)) > 0.0:
+				b.end = target.pos
+			else:
+				b.end = b.origin + aim * float(b.get("beam_len", 120.0))
 			if b.life <= 0.0:
 				p_bullets.remove_at(i)
 			continue
@@ -6620,39 +6676,15 @@ func _update_zones(dt: float) -> void:
 			if z.life <= 0.0:
 				zones.remove_at(i)
 			continue
-		if z.kind == "jz_wake" or z.kind == "jz_cloud":
-			z.life -= dt
-			z.tick -= dt
+		if z.kind == "jz_strike":
 			z.age = float(z.get("age", 0.0)) + dt
-			if z.kind == "jz_wake":
-				z.pos += Vector2(0.0, float(z.get("side", 1.0)) * 6.0 * dt)
-				z.spin += dt * 1.4
-			else:
-				z.spin += dt * 0.6
-			if z.tick <= 0.0 and z.life > 0.0:
-				z.tick = z.tick_rate
-				var storm_hits: int = 0
-				for e in enemies.duplicate():
-					if e.dead or e.hp <= 0.0:
-						continue
-					if e.pos.distance_to(z.pos) > float(z.radius) + float(e.radius):
-						continue
-					_damage_enemy(e, float(z.dmg), D.GUILE_COLOR.lightened(0.2), false, false)
-					if e.dead or e.hp <= 0.0:
-						continue
-					storm_hits += 1
-					if z.kind == "jz_cloud":
-						_apply_storm_mark(e, true)
-					elif not z.marked.has(e.uid):
-						z.marked[e.uid] = true
-						_apply_storm_mark(e, true)
-				if storm_hits > 0:
-					_flair("jz_wake_pulse" if z.kind == "jz_wake" else "jz_cloud_tick", z.pos, z.spin, D.GUILE_COLOR.lightened(0.27), float(z.radius), 0.24)
-					_burst(z.pos, D.GUILE_COLOR.lightened(0.28), 5 if z.kind == "jz_wake" else 11, 150.0 if z.kind == "jz_wake" else 250.0, 0.26, 2.0)
-					if fx_rng.randf() < 0.5:
-						_play_sfx("raw_zap", 1.3 + fx_rng.randf_range(-0.12, 0.12), -19.0 if z.kind == "jz_wake" else -15.0)
+			z.life -= dt
+			if not bool(z.get("triggered", false)) and z.life > 0.0 and z.age >= float(z.get("delay", 0.0)):
+				z.triggered = true
+				_resolve_jz_strike(z)
 			if z.life <= 0.0:
 				zones.remove_at(i)
+			continue
 		elif z.kind == "petal_screen":
 			z.life -= dt
 			z.tick -= dt
@@ -7494,41 +7526,6 @@ func _draw_jingzhe_fx() -> void:
 		draw_circle(center, 3.2, D.CREAM)
 		draw_arc(center, 28.0, float(b.rot), float(b.rot) + PI * 1.35, 18, _alpha(cyan, 0.92), 2.1, true)
 		draw_arc(center, 19.0, float(b.rot) + PI, float(b.rot) + PI * 1.6, 12, _alpha(D.CREAM, 0.6), 1.2, true)
-	# v1.14: projected electric filaments layered over the real 3D wand beam.
-	for b in p_bullets:
-		if String(b.get("vis", "")) != "wand_laser":
-			continue
-		var h: float = 1.057 * 1.22
-		var sa: Vector2 = diorama.screen_of(b.origin, h)
-		var sb: Vector2 = diorama.screen_of(b.end, h)
-		var bd: Vector2 = sb - sa
-		if bd.length_squared() < 4.0:
-			continue
-		var bn: Vector2 = bd.normalized()
-		var bs: Vector2 = Vector2(-bn.y, bn.x)
-		var bcol: Color = b.color
-		var bfade: float = clampf(float(b.life) / 0.12, 0.0, 1.0)
-		var jitter_seed: float = float(int(b.get("seed", 0)) % 1009) * 0.013
-		var flick: float = float(int(float(b.age) * 48.0))
-		draw_line(sa, sb, _alpha(bcol, 0.10 * bfade), 24.0, true)
-		draw_line(sa, sb, _alpha(bcol, 0.26 * bfade), 11.0, true)
-		draw_line(sa, sb, _alpha(bcol.lightened(0.62), 0.88 * bfade), 3.4, true)
-		draw_line(sa, sb, _alpha(D.CREAM, 0.95 * bfade), 1.25, true)
-		for strand in range(2):
-			var pts := PackedVector2Array()
-			var segs: int = 16
-			var amp: float = 11.0 if strand == 0 else 5.0
-			for j in range(segs + 1):
-				var k: float = float(j) / float(segs)
-				var off: float = sin(k * 21.0 + flick * 1.9 + jitter_seed + float(strand) * 2.2) * amp * sin(k * PI)
-				off += sin(k * 51.0 - flick * 2.6 + float(strand)) * amp * 0.35 * sin(k * PI)
-				pts.append(sa + bd * k + bs * off)
-			draw_polyline(pts, _alpha(bcol.lightened(0.58), (0.78 if strand == 0 else 0.95) * bfade), 2.3 if strand == 0 else 1.5, true)
-		for j in range(5):
-			var ang2: float = float(b.rot) + float(j) * 1.37 + jitter_seed * 0.3
-			var rr: float = 11.0 + float(j % 3) * 8.0
-			var sp: Vector2 = sb + Vector2.from_angle(ang2) * rr
-			draw_line(sp, sp + Vector2.from_angle(ang2 + 0.7) * 5.0, _alpha(D.CREAM, 0.85 * bfade), 1.4, true)
 	# Three 雷签 on an enemy detonate into a close-range thunderclap.
 	for e in enemies:
 		if e.dead or e.hp <= 0.0:
@@ -8614,43 +8611,10 @@ func _draw_zones() -> void:
 			for k in range(8):
 				var aa: float = z.spin * 0.5 + TAU * float(k) / 8.0
 				draw_line(z.pos, z.pos + Vector2.from_angle(aa) * z.radius, _alpha(z.color, 0.42 * sl), 1.2, true)
-		elif z.kind == "jz_wake" or z.kind == "jz_cloud":
-			var za = clampf(float(z.age) / 0.16, 0.0, 1.0) * clampf(float(z.life) / 0.22, 0.0, 1.0)
-			var zc: Color = D.GUILE_COLOR.lightened(0.25)
-			var zr: float = z.radius
-			draw_circle(z.pos, zr, _alpha(zc, 0.07 * za))
-			draw_circle(z.pos, zr * 0.68, _alpha(D.CREAM, 0.055 * za))
-			if z.kind == "jz_wake":
-				for k in range(3):
-					var wk: float = z.spin * 1.1 + TAU * float(k) / 3.0
-					var wp: Vector2 = z.pos + Vector2.from_angle(wk) * zr * 0.19
-					draw_arc(wp, zr * (0.64 + 0.07 * float(k)), wk + z.spin, wk + z.spin + PI * 1.38,
-						22, _alpha(zc, 0.42 * za), 2.1, true)
-				draw_arc(z.pos, zr, 0.0, TAU, 44, _alpha(zc, 0.84 * za), 2.2, true)
-				var wake_pts := PackedVector2Array()
-				for k in range(7):
-					var wt: float = float(k) / 6.0
-					var wx: float = lerpf(-zr * 0.72, zr * 0.72, wt)
-					wake_pts.append(z.pos + Vector2(wx, sin(z.spin * 3.2 + float(k) * 1.9) * zr * 0.115))
-				draw_polyline(wake_pts, _alpha(D.CREAM.lightened(0.25), 0.7 * za), 1.8, true)
-			else:
-				# 一朵压低的雷云：向内的钩卷云弧 + 三缕分叉电纹。
-				for k in range(11):
-					var ca: float = TAU * float(k) / 11.0 + z.spin * 0.16
-					var cp: Vector2 = z.pos + Vector2.from_angle(ca) * zr * 0.84
-					draw_circle(cp, zr * 0.155, _alpha(D.CREAM, 0.085 * za))
-					draw_arc(cp, zr * 0.155, ca - 2.2, ca + 0.5, 10, _alpha(zc, 0.48 * za), 1.6, true)
-				draw_arc(z.pos, zr * 0.96, z.spin * 0.4, z.spin * 0.4 + TAU, 48, _alpha(zc, 0.84 * za), 2.5, true)
-				draw_arc(z.pos, zr * 0.61, z.spin, z.spin + PI * 1.35, 28, _alpha(D.CREAM, 0.32 * za), 1.5, true)
-				draw_arc(z.pos, zr * 0.5, z.spin + PI, z.spin + PI + PI * 1.1, 24, _alpha(zc, 0.5 * za), 1.5, true)
-				for k in range(3):
-					var la: float = z.spin * 0.42 + TAU * float(k) / 3.0
-					var bolt := PackedVector2Array()
-					for j in range(6):
-						var br: float = zr * (0.2 + 0.12 * float(j))
-						var bend: float = sin(z.spin * 5.0 + float(j) * 2.3 + float(k) * 1.7) * zr * 0.06
-						bolt.append(z.pos + Vector2.from_angle(la) * br + Vector2.from_angle(la + PI * 0.5) * bend)
-					draw_polyline(bolt, _alpha(D.CREAM.lightened(0.18), 0.78 * za), 2.0, true)
+		elif z.kind == "jz_strike":
+			# The sky strike is a real additive 3D ribbon in diorama. No flat
+			# ground circles are drawn here anymore.
+			pass
 		elif z.kind == "petal_screen":
 			var pa: float = clampf((float(z.max_life) - float(z.life)) / 0.16, 0.0, 1.0) * clampf(float(z.life) / 0.3, 0.0, 1.0)
 			var pc: Color = z.color
