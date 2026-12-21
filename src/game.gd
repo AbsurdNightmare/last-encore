@@ -9374,8 +9374,8 @@ func _draw_victory() -> void:
 	var c = D.CHARS[player.char]
 	var ww = D.WEAPONS[player.weapon]
 	_center(f_mono, "STANDING OVATION   ·   三幕已谢", 640.0, 62.0, 11, D.GOLD)
-	_center_shadow(f_display, "灯还亮着。", 640.0, 137.0, 64, D.GOLD)
-	_center(f_display, "你把自己演回来了。", 640.0, 180.0, 23, D.CREAM)
+	_center_shadow(f_display, "灯还亮着", 640.0, 137.0, 64, D.GOLD)
+	_center(f_display, "你把自己演回来了", 640.0, 180.0, 23, D.CREAM)
 	draw_line(Vector2(430.0, 199.0), Vector2(850.0, 199.0), _alpha(D.GOLD, 0.34), 1.0, true)
 	var route_bits := PackedStringArray()
 	for n in run_nights:

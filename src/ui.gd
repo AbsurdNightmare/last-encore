@@ -717,8 +717,8 @@ func draw_victory() -> void:
 	var ww = D.WEAPONS[g.player.weapon]
 	g.draw_rect(Rect2(0, 0, 1280, 720), Color("#0c0d17"))
 	_ctr(g.f_sans, "三夜已谢", 640.0, 70.0, 14, GOLD)
-	_ctr(g.f_display, "灯还亮着。", 640.0, 142.0, 64, GOLD)
-	_ctr(g.f_display, "你把自己演回来了。", 640.0, 186.0, 24, CREAM)
+	_ctr(g.f_display, "灯还亮着", 640.0, 142.0, 64, GOLD)
+	_ctr(g.f_display, "你把自己演回来了", 640.0, 186.0, 24, CREAM)
 	_rule(390.0, 890.0, 208.0, _a(GOLD, 0.3))
 	var route: Array = []
 	for n in g.run_nights:
@@ -1205,7 +1205,7 @@ func draw_title() -> void:
 	_ghost_button(TITLE_DEV, "全解锁（开发）", GOLD, TITLE_DEV.has_point(g._mouse()), 12)
 	if not String(g.lobby_msg).is_empty():
 		_text(g.f_sans, String(g.lobby_msg), 820.0, 652.0, 12, GOLD)
-	_right(g.f_mono, "v1.13.1  /  LAST ENCORE", 1216.0, 696.0, 10, _a(MUTED, 0.55))
+	_right(g.f_mono, "v1.13.2  /  LAST ENCORE", 1216.0, 696.0, 10, _a(MUTED, 0.55))
 
 
 func lobby_char_rect(i: int) -> Rect2:

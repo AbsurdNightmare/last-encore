@@ -2,7 +2,7 @@
 
 Godot 4.8 的 PC 俯视视角 2.5D 肉鸽动作游戏。完整演出由三夜组成，但每次都会从六个独立夜晚中不重复地随机抽三夜并打乱顺序：从后台排练厅出发，穿过一张张相连的大地图，和六位各有一套战斗方式的演员一起登台。每夜的起点是一间可以走动、用彩筹喝热茶修整的安全后台；六夜各有五种专属的 3D 小怪与自己的头目。
 
-**下载游玩：** [Windows 64 位 v1.13.1 发行包](https://github.com/AbsurdNightmare/last-encore/releases/latest)  
+**下载游玩：** [Windows 64 位 v1.13.2 发行包](https://github.com/AbsurdNightmare/last-encore/releases/latest)  
 **源码仓库：** [AbsurdNightmare/last-encore](https://github.com/AbsurdNightmare/last-encore)
 
 ![后台排练厅](docs/lobby.png)
@@ -15,7 +15,7 @@ Godot 4.8 的 PC 俯视视角 2.5D 肉鸽动作游戏。完整演出由三夜组
 
 ### 分享给别人：Windows 免安装包
 
-已导出的成品见 [GitHub Releases](https://github.com/AbsurdNightmare/last-encore/releases)（v1.13.1）。对方解压后双击 `LAST_ENCORE.exe` 即可，不需要安装 Godot；运行环境为 Windows 10/11 64 位和兼容 OpenGL 3.3 的显卡。压缩包内含 `HOW_TO_PLAY.txt`（操作、存档位置、SmartScreen 提示说明）及音效、配乐来源与授权。存档仍保存在用户自己的 `%APPDATA%\Godot\app_userdata\终场铃 · LAST ENCORE\`，更新游戏不会覆盖进度。
+已导出的成品见 [GitHub Releases](https://github.com/AbsurdNightmare/last-encore/releases)（v1.13.2）。对方解压后双击 `LAST_ENCORE.exe` 即可，不需要安装 Godot；运行环境为 Windows 10/11 64 位和兼容 OpenGL 3.3 的显卡。压缩包内含 `HOW_TO_PLAY.txt`（操作、存档位置、SmartScreen 提示说明）及音效、配乐来源与授权。存档仍保存在用户自己的 `%APPDATA%\Godot\app_userdata\终场铃 · LAST ENCORE\`，更新游戏不会覆盖进度。
 
 项目里已保存 [export_presets.cfg](export_presets.cfg)：导出文件名 `LAST_ENCORE.exe`，把 PCK 嵌入 exe，使用 `icon.ico` 作为程序图标，并排除 `docs/` 等不参与运行的内容。修改源码后，在本目录可以用 Godot 4.8 重新生成（把 `godot` 换成你的 Godot 可执行文件）：
 
@@ -251,6 +251,8 @@ v1.12 扩充六夜轮演：一次演出仍为三夜，但开始新游戏时从�
 v1.13 把「五只一主题」从换装推进到换招：六夜三十名小怪中，十三名拥有独立的新招式与 3D 攻击预兆，十一名只保留固定的基础突进或远射，最初六名招牌敌人保留自己的原始招式。普通小怪不再因抽到第二、第三夜而加血加伤、增加弹量或冲刺次数，改为统一基准倍率；过场用时改成真实的本局累计 `MM:SS`，难度统一显示「本轮统一」，不显示单夜星级。大型主题布景只留在每夜起点后台，普通战斗房、通道与头目房不再堆放舞台幕布、舷窗、面具、月亮等固定装饰，只保留可玩所需的场地、门、柱子、地刺和战斗模型/特效。版本 1.13.0。
 
 v1.13.1 修复 v1.13 新招式接入后，头目在受击结算时因敌人字典缺少默认 `species` 字段而报错、无法掉血的问题（包括月下花台的夜莺花匠与纸月女王）。现在六夜的三十名常规小怪、十二名头目和镜面分身都能正常受伤。版本 1.13.1。
+
+v1.13.2 删掉谢幕结算画面「灯还亮着」「你把自己演回来了」末尾的两个句号，其余文案与玩法不变。版本 1.13.2。
 
 ## 真实音效、原创配乐与来源
 
