@@ -6,7 +6,7 @@ Godot 4.8 制作的俯视 2.5D 肉鸽动作游戏。一次演出从六个独立�
 
 ## 下载
 
-- [Windows 64 位 v1.14 免安装包](https://github.com/AbsurdNightmare/last-encore/releases/latest)
+- [Windows 64 位 v1.15 免安装包](https://github.com/AbsurdNightmare/last-encore/releases/latest)
 - [全部版本与更新说明](https://github.com/AbsurdNightmare/last-encore/releases)
 - [完整玩法说明](docs/PLAY_GUIDE.md)
 

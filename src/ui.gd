@@ -1207,7 +1207,7 @@ func draw_title() -> void:
 	_ghost_button(TITLE_DEV, "全解锁（开发）", GOLD, TITLE_DEV.has_point(g._mouse()), 12)
 	if not String(g.lobby_msg).is_empty():
 		_text(g.f_sans, String(g.lobby_msg), 820.0, 652.0, 12, GOLD)
-	_right(g.f_mono, "v1.14  /  LAST ENCORE", 1216.0, 696.0, 10, _a(MUTED, 0.55))
+	_right(g.f_mono, "v1.15  /  LAST ENCORE", 1216.0, 696.0, 10, _a(MUTED, 0.55))
 
 
 func lobby_char_rect(i: int) -> Rect2:
