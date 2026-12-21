@@ -2448,7 +2448,7 @@ func _skill_damage_preview(ci: int, sid: String, lev: int) -> Dictionary:
 		"tempest":
 			value = 13.0 + wd * 0.32
 			caption = "每次雷击"
-			notes = ["带雷签目标：%.1f（×1.25）" % (value * 1.25), "4.2 秒共 7 次雷击 · 每次最多命中 2 人"]
+			notes = ["带雷签目标：%.1f（×1.25）" % (value * 1.25), "4.2 秒共 7 次雷击 · 每次命中范围内所有敌人并叠 1 枚雷签"]
 		"duet":
 			value = 22.0 + wd * 0.82
 			caption = "第一响伤害"
@@ -5439,7 +5439,7 @@ func _use_skill_impl() -> bool:
 		_play_sfx("thread", 0.65, -3.0)
 		_play_sfx("tick", 0.9, -7.0)
 	elif sid == "tempest":
-		# 满堂雷动: leave a moving thundercloud over the stage. It prefers targets carrying 雷签.
+		# 满堂雷动: leave a moving thundercloud over the stage. Every nearby target is struck and marked.
 		player.tempest_t = 4.2
 		player.tempest_rate = 0.62
 		player.tempest_tick = 0.62
@@ -5707,11 +5707,9 @@ func _tempest_strike() -> void:
 			return ma > mb
 		return a.pos.distance_squared_to(origin) < b.pos.distance_squared_to(origin)
 	)
-	var strikes: int = mini(2, picks.size())
-	if strikes > 0:
+	if not picks.is_empty():
 		_add_ring(origin, 34.0, reach + 8.0, D.GUILE_COLOR, 0.28, 2.6)
-	for i in range(strikes):
-		var e = picks[i]
+	for e in picks:
 		if e.dead or e.hp <= 0.0:
 			continue
 		var dmg: float = (13.0 + _weapon_damage(_weapon()) * 0.32) * _skill_power()
@@ -5725,6 +5723,7 @@ func _tempest_strike() -> void:
 			continue
 		_burst(e.pos, D.GUILE_COLOR.lightened(0.3), 7, 180.0, 0.3, 2.4)
 		_add_ring(e.pos, 6.0, float(e.radius) + 44.0, D.GUILE_COLOR.lightened(0.22), 0.2, 2.2)
+		_apply_storm_mark(e)
 	if picks.is_empty():
 		# Idle thunder flickers across the cloud even when nobody is in range.
 		var flick: Vector2 = origin + Vector2.from_angle(fx_rng.randf_range(0.0, TAU)) * fx_rng.randf_range(130.0, 260.0)
@@ -6572,7 +6571,7 @@ func _update_player_bullets(dt: float) -> void:
 						_burst(e.pos, D.GUILE_COLOR.lightened(0.25), 6, 200.0, 0.3, 2.4)
 						_add_ring(e.pos, 5.0, float(e.radius) + 34.0, b.color, 0.18, 2.4)
 					elif player.char == 3 and b.kind != "jz_finish":
-						# 雷签只由普通攻击（扇形鼓槌或远程武器）叠层。
+						# 其余惊蛰投射物命中时沿用原有的叠签规则。
 						_apply_storm_mark(e)
 					if b.kind == "duet":
 						_burst(e.pos, D.CREAM, 7, 210.0, 0.3, 2.5)
