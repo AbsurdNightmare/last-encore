@@ -1,6 +1,6 @@
 # 音效素材来源与授权
 
-游戏中的全部战斗、机关与界面音效均来自 Kenney（www.kenney.nl）的 CC0 素材。
+游戏中的战斗、机关与界面音效大多来自 Kenney（www.kenney.nl）的 CC0 素材。
 CC0 1.0 Universal：可商用、可修改、无需署名；这里仍保留来源便于维护。
 
 ## 使用的素材包
@@ -21,7 +21,7 @@ CC0 1.0 Universal：可商用、可修改、无需署名；这里仍保留来源
 | 菜单 / 卡牌点击 | Interface clicks（4 个变体） |
 | 攻击命中、受击 | Impact medium / heavy punches（5 / 3 个变体） |
 | 鼓波、音波 | Impact soft heavy（5 个变体） |
-| 挥击、飞牌、帽子 | RPG knife draw / belt / cloth（5 / 2 个变体） |
+| 挥击、飞牌 | RPG knife draw / belt / cloth（5 / 2 个变体） |
 | 白线的针、丝线 | RPG knife slice（2 个变体） |
 | 彩幕、碎布 | RPG cloth（4 个变体） |
 | 闪步、电光 | Digital phase jump / zap（3 / 2 个变体） |
@@ -32,7 +32,7 @@ CC0 1.0 Universal：可商用、可修改、无需署名；这里仍保留来源
 | 通关、结算确认 | Interface confirmation（3 个变体） |
 | 礼花、护盾偏折 | Interface glass（5 个变体） |
 
-`game.gd::_build_sfx()` 在启动时 `load()` 上表文件并建立 20 类音效池；`_play_sfx()` 每类从多个真实录制变体轮换/抽取，并在非界面音效上叠加轻微音高差异，避免同一声音连播时听感重复。18 个 `AudioStreamPlayer` 全部发送到 `SFX` 总线，设置页的「音效 / 音乐」控制真实生效。
+`game.gd::_build_sfx()` 在启动时 `load()` 上表文件并建立音效池；`_play_sfx()` 每类从多个真实录制变体轮换/抽取，并在非界面音效上叠加轻微音高差异，避免同一声音连播时听感重复。惊蛰 v1.14 的「引雷魔杖」不再使用礼帽旧音效：`wand_fire`（逐渐升高的发光蓄能声）与 `wand_zap`（干裂的命中放电声）由 `game.gd` 在启动时用波形合成，不来自第三方素材。旧 `sfx_hat_*` 文件留在素材目录中但不再载入。18 个 `AudioStreamPlayer` 全部发送到 `SFX` 总线，设置页的「音效 / 音乐」控制真实生效。
 
 ## 原创配乐
 
