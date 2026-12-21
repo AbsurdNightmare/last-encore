@@ -28,6 +28,7 @@ const ROOM_GAP_Y := 184.0
 const CELL_W := 1212.0 + ROOM_GAP_X
 const CELL_H := 580.0 + ROOM_GAP_Y
 const CORRIDOR_HALF := 90.0
+const WINDOW_RESOLUTIONS := [Vector2i(1280, 720), Vector2i(1440, 810), Vector2i(1600, 900), Vector2i(1920, 1080)]
 
 # ---------- runtime state ----------
 var state = STATE_MENU
@@ -181,14 +182,16 @@ func _ready() -> void:
 	selected_char = int(profile.selected)
 	menu_sel = selected_char
 	_apply_settings()
+	_apply_window_settings()
 	state = STATE_MENU
 	queue_redraw()
 
 
 func _default_profile() -> Dictionary:
 	return {
-		"version": 3, "shards": 0, "levels": [1, 1, 1, 1, 1, 1], "skills": [0, 0, 0, 0, 0, 0],
-		"selected": 0, "settings": {"master": 0.8, "sfx": 0.8, "fullscreen": false, "damage_numbers": true},
+		"version": 4, "shards": 0, "levels": [1, 1, 1, 1, 1, 1], "skills": [0, 0, 0, 0, 0, 0],
+		"selected": 0, "settings": {"master": 0.8, "sfx": 0.8, "fullscreen": true, "damage_numbers": true,
+			"screen_shake": true, "resolution": 0},
 		"run": "", "runs": 0, "wins": 0,
 	}
 
@@ -200,6 +203,7 @@ func _load_profile() -> Dictionary:
 	var parsed = JSON.parse_string(FileAccess.get_file_as_string(SAVE_PATH))
 	if not parsed is Dictionary:
 		return p
+	var saved_version: int = int(parsed.get("version", 0))
 	for key in p.keys():
 		if not parsed.has(key):
 			continue
@@ -220,13 +224,21 @@ func _load_profile() -> Dictionary:
 		var sk: int = clampi(int(saved_skills[i]) if i < saved_skills.size() else 0, 0, 2)
 		p.levels.append(lev)
 		p.skills.append(sk if int(D.SKILL_SETS[D.CHARS[i].id][sk].unlock) <= lev else 0)
-	p.version = 3
+	var default_settings: Dictionary = _default_profile().settings
+	for setting_key in default_settings.keys():
+		if not p.settings.has(setting_key):
+			p.settings[setting_key] = default_settings[setting_key]
+	if saved_version < 4:
+		p.settings.fullscreen = true
+	p.version = 4
 	p.selected = clampi(int(p.selected), 0, D.CHARS.size() - 1)
 	p.shards = maxi(0, int(p.shards))
 	for key in ["master", "sfx"]:
 		p.settings[key] = clampf(float(p.settings[key]), 0.0, 1.0)
 	p.settings.fullscreen = bool(p.settings.fullscreen)
 	p.settings.damage_numbers = bool(p.settings.damage_numbers)
+	p.settings.screen_shake = bool(p.settings.screen_shake)
+	p.settings.resolution = clampi(int(p.settings.resolution), 0, WINDOW_RESOLUTIONS.size() - 1)
 	if not p.run is String:
 		p.run = ""
 	return p
@@ -254,6 +266,24 @@ func _apply_settings() -> void:
 	AudioServer.set_bus_volume_db(idx, linear_to_db(maxf(0.001, float(profile.settings.sfx))))
 
 
+func _apply_window_settings() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	if bool(profile.settings.fullscreen):
+		if DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_FULLSCREEN:
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+		return
+	if DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_WINDOWED:
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+	var res: Vector2i = WINDOW_RESOLUTIONS[clampi(int(profile.settings.resolution), 0, WINDOW_RESOLUTIONS.size() - 1)]
+	DisplayServer.window_set_size(res)
+	var screen: int = DisplayServer.window_get_current_screen()
+	var usable: Rect2i = DisplayServer.screen_get_usable_rect(screen)
+	if usable.size.x > 0 and usable.size.y > 0:
+		DisplayServer.window_set_position(usable.position + Vector2i(maxi(0, (usable.size.x - res.x) / 2),
+			maxi(0, (usable.size.y - res.y) / 2)))
+
+
 func _set_setting_drag(x: float) -> void:
 	if setting_drag < 0 or setting_drag > 1:
 		return
@@ -264,12 +294,16 @@ func _set_setting_drag(x: float) -> void:
 
 
 func _new_game() -> void:
+	var kept_settings: Dictionary = profile.get("settings", {}).duplicate(true)
 	profile = _default_profile()
+	if not kept_settings.is_empty():
+		profile.settings = kept_settings
 	selected_char = 0
 	menu_sel = 0
 	title_confirm_new = false
 	lobby_msg = ""
 	_apply_settings()
+	_apply_window_settings()
 	_go_lobby()
 	_save_profile()
 
@@ -301,6 +335,7 @@ func _read_save_from_title() -> void:
 		return
 	profile = _load_profile()
 	_apply_settings()
+	_apply_window_settings()
 	selected_char = int(profile.selected)
 	menu_sel = selected_char
 	title_confirm_new = false
@@ -847,10 +882,9 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _on_key(key: int) -> void:
 	if key == KEY_F11:
-		if DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN:
-			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
-		else:
-			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+		profile.settings.fullscreen = DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_FULLSCREEN
+		_apply_window_settings()
+		_save_profile()
 		return
 	if key == KEY_F8 and (state == STATE_MENU or state == STATE_LOBBY):
 		_dev_unlock_all()
@@ -1026,9 +1060,18 @@ func _on_click(pos: Vector2) -> void:
 				_play_sfx("click", 1.08, -5.0)
 			elif ui.SETTING_FULLSCREEN.has_point(pos):
 				profile.settings.fullscreen = not bool(profile.settings.fullscreen)
-				DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if bool(profile.settings.fullscreen) else DisplayServer.WINDOW_MODE_WINDOWED)
+				_apply_window_settings()
 				_save_profile()
 				_play_sfx("click", 1.0, -5.0)
+			elif ui.SETTING_SHAKE.has_point(pos):
+				profile.settings.screen_shake = not bool(profile.settings.screen_shake)
+				_save_profile()
+				_play_sfx("click", 1.04, -5.0)
+			elif ui.SETTING_RESOLUTION.has_point(pos):
+				profile.settings.resolution = (int(profile.settings.resolution) + 1) % WINDOW_RESOLUTIONS.size()
+				_apply_window_settings()
+				_save_profile()
+				_play_sfx("click", 1.04, -5.0)
 			elif ui.SETTING_BACK.has_point(pos):
 				state = settings_from
 				_save_profile()
@@ -2672,12 +2715,9 @@ func _open_room_reward() -> void:
 
 # ---------- spawning ----------
 func _room_composition() -> Array:
-	# 每夜五位常驻演员，按房号轮换。出手顺序和房间深度决定阵仗，
-	# 与这场演出抽到的是哪一夜无关。
-	var depth: int = int(room_depth.get(room_i, 0))
-	var count: int = 5 + mini(depth, 3)
-	if bool(room_optional.get(room_i, false)):
-		count += 1
+	# 每夜五位常驻演员，按房号轮换；编制只随本场第几幕变化，
+	# 与房间深度和抽到的是哪一夜无关。
+	var count: int = _room_enemy_count()
 	var comp: Array = []
 	var roster: Array = D.FLOOR_ENEMY_ROSTER[night_i]
 	var cursor: int = (room_i * 2 + floor_i) % roster.size()
@@ -2691,6 +2731,11 @@ func _room_composition() -> Array:
 	return comp
 
 
+func _room_enemy_count() -> int:
+	var bounds: Array = D.ROOM_ENEMY_COUNTS[clampi(floor_i, 0, D.ROOM_ENEMY_COUNTS.size() - 1)]
+	return rng.randi_range(int(bounds[0]), int(bounds[1]))
+
+
 func _species_behavior(species: String) -> String:
 	if D.ENEMY_BASE.has(species):
 		return String(D.ENEMY_BASE[species].get("kind", species))
@@ -2702,15 +2747,20 @@ func _spawn_room() -> void:
 	puppet_gap_t = 0.0
 	if room_i == mini_boss_idx or room_i == big_boss_idx:
 		_spawn_boss(room_i == mini_boss_idx, _room_center(room_i) + Vector2(0.0, -102.0))
-		# 不论抽到哪一夜，小头目都带两名助演，场主带三名；助演从本夜演员里补。
+		# 首领房的助演也计入“所有房间的小怪”，按本幕 4–6 / 6–8 / 6–10 随机。
 		var support: Array = D.BOSS_SUPPORT[night_i].duplicate()
 		var roster: Array = D.FLOOR_ENEMY_ROSTER[night_i]
+		var count: int = _room_enemy_count()
 		for pick in roster:
-			if support.size() >= 3:
+			if support.size() >= count:
 				break
 			if not support.has(pick):
 				support.append(String(pick))
-		for k in range(3 if room_i == big_boss_idx else 2):
+		var fill_i: int = 0
+		while support.size() < count:
+			support.append(String(roster[fill_i % roster.size()]))
+			fill_i += 1
+		for k in range(count):
 			var add = _spawn_enemy(String(support[k]), _pick_spawn_point())
 			add.spawn_t = 0.6 + k * 0.14
 		return
@@ -2842,8 +2892,9 @@ func _spawn_boss(mini: bool, pos: Vector2) -> void:
 	e.pattern = cfg.pattern
 	e.model = String(cfg.get("model", cfg.pattern))
 	e.radius = cfg.radius * 1.12
-	e.hp = cfg.hp
-	e.max_hp = cfg.hp
+	var hp: float = float(D.BOSS_HP_BY_ACT[clampi(floor_i, 0, D.BOSS_HP_BY_ACT.size() - 1)]["mini" if mini else "big"])
+	e.hp = hp
+	e.max_hp = hp
 	e.speed = cfg.speed
 	e.contact_dmg = cfg.contact
 	e.dash_dmg = cfg.dash

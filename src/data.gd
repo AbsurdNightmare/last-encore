@@ -411,7 +411,8 @@ const PUPPET_MAX_PER_ROOM := [1, 1, 2, 2, 3, 3]
 const CHIP_HEAL_RATIO := 0.35
 const CHIP_HEAL_BASE := 4
 const CHIP_HEAL_STEP := 3
-const FLOOR_ENEMY_CROWD := [3, 5, 7, 8, 9, 10]
+# 小怪数量只由本场演出的幕次（第一/二/三夜）决定，与抽到哪一夜无关。
+const ROOM_ENEMY_COUNTS := [[4, 6], [6, 8], [6, 10]]
 const BOSS_SUPPORT := [
 	[],
 	["mirrorservant", "inverted_heckler"],
@@ -427,6 +428,12 @@ const BOSS_REINFORCE := [
 	["sunken_cello", "coral_lantern"],
 	["ribbon_dancer", "mirror_waiter"],
 	["wisteria_maid", "bellflower_watcher"],
+]
+# 头目血量按本场幕次结算：随机到哪一夜都使用同一套递增阶梯。
+const BOSS_HP_BY_ACT := [
+	{"mini": 560.0, "big": 1200.0},
+	{"mini": 800.0, "big": 1720.0},
+	{"mini": 1040.0, "big": 2240.0},
 ]
 
 const BOSSES := [

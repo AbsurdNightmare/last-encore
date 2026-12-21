@@ -2369,7 +2369,7 @@ func _process(_delta: float) -> void:
 	# One unbroken tabletop: rooms and their real connecting corridors are all
 	# fixed in the same world. No backdrop is attached to the camera.
 	var target: Vector3 = w3(game.camera_center, 0.25) + Vector3(0.0, 0.0, -0.2)
-	var shake_amt: float = float(game.camera_shake)
+	var shake_amt: float = float(game.camera_shake) if bool(game.profile.settings.get("screen_shake", true)) else 0.0
 	var shake_t: float = float(game.anim_time)
 	var cam_jitter := Vector3(
 		sin(shake_t * 38.0) * shake_amt * 0.55,

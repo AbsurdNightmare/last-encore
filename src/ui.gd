@@ -37,7 +37,9 @@ const WARDROBE_OPTION_RECTS = [Rect2(64, 162, 360, 438), Rect2(460, 162, 360, 43
 const PAUSE_ABANDON := Rect2(492, 518, 296, 38)
 const REST_BUTTON_RECT := Rect2(24, 612, 388, 48)
 const SETTING_DMGNUM := Rect2(913, 393, 118, 36)
-const SETTING_FULLSCREEN := Rect2(913, 441, 118, 36)
+const SETTING_SHAKE := Rect2(913, 433, 118, 36)
+const SETTING_FULLSCREEN := Rect2(913, 473, 118, 36)
+const SETTING_RESOLUTION := Rect2(889, 513, 142, 36)
 const SETTING_BACK := Rect2(520, 640, 240, 44)
 
 const WEAPON_GLYPH := {
@@ -1347,15 +1349,21 @@ func draw_settings() -> void:
 	# Rows for switches. These are controls, not decorative icons.
 	var opts := [
 		["显示伤害数字", "", SETTING_DMGNUM, "damage_numbers"],
+		["画面震动", "关闭后不再晃动镜头", SETTING_SHAKE, "screen_shake"],
 		["全屏显示", "", SETTING_FULLSCREEN, "fullscreen"],
 	]
 	for j in range(opts.size()):
-		var yy: float = 402.0 + float(j) * 48.0
+		var yy: float = 402.0 + float(j) * 40.0
 		_text(g.f_sans, String(opts[j][0]), 100.0, yy, 18, CREAM)
 		_text(g.f_sans, String(opts[j][1]), 330.0, yy, 12, MUTED)
 		var rr: Rect2 = opts[j][2]
 		var on: bool = bool(g.profile.settings[String(opts[j][3])])
 		_ghost_button(rr, "已开启" if on else "已关闭", GOLD if on else MUTED, rr.has_point(g._mouse()), 12)
+	var resolution: Vector2i = g.WINDOW_RESOLUTIONS[clampi(int(g.profile.settings.resolution), 0, g.WINDOW_RESOLUTIONS.size() - 1)]
+	_text(g.f_sans, "窗口分辨率", 100.0, 522.0, 18, CREAM)
+	_text(g.f_sans, "点击切换 · 仅窗口模式生效", 330.0, 522.0, 12, MUTED)
+	_ghost_button(SETTING_RESOLUTION, "%d × %d" % [resolution.x, resolution.y], GOLD,
+		SETTING_RESOLUTION.has_point(g._mouse()), 12)
 	_button(SETTING_BACK, "返回", Color("#e6b770"), Color("#18131b"), SETTING_BACK.has_point(g._mouse()), 15)
 
 
