@@ -44,7 +44,7 @@ const SETTING_BACK := Rect2(520, 640, 240, 44)
 
 const WEAPON_GLYPH := {
 	"drumsticks": "槌", "scissors": "剪", "stool": "凳", "horn": "号",
-	"hat": "帽", "program": "单", "umbrella": "伞", "ladle": "勺",
+	"hat": "杖", "program": "单", "umbrella": "伞", "ladle": "勺",
 	"salute": "枪",
 }
 # Portraits are looked up by the actor's own data: a character entry may set

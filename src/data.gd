@@ -250,8 +250,8 @@ const CHARS := [
 		"skill_id": "rewind",
 		"skill_cd": 5.0,
 		"skill_name": "回环刻轮",
-		"skill_line": "掷出一枚旋转的黄铜刻轮，去程割过敌人并减速。\n刻轮在尽头倒转出一圈时滞涟漪，再沿原路折返；回程伤害更高。",
-		"skill_detail": "去程穿透 · 尽头时滞减速 · 回程 ×1.4 · 去回各叠一枚刻印",
+		"skill_line": "掷出一枚放大至 1.8 倍的旋转黄铜刻轮，去程割过敌人并减速。\n刻轮在尽头倒转出更广的时滞涟漪，再沿原路折返；回程伤害更高。",
+		"skill_detail": "1.8 倍巨型刻轮（碰撞与时滞同心放大） · 去程穿透 · 尽头时滞减速 · 回程 ×1.4 · 去回各叠一枚刻印",
 		"passive_name": "三刻回响",
 		"passive_text": "普攻与技能会给敌人刻下拍点，同一名敌人叠到 3 刻立即回溯爆响：\n追加伤害，并让自己获得 2 秒疾拍加速。",
 		"tagline": "别人演完这一幕就谢场，他从上一拍里把灯重新点亮。",
@@ -260,7 +260,7 @@ const CHARS := [
 	},
 ]
 
-# Weapon kinds: arc (instant wedge), bullet (straight projectile), hat (boomerang),
+# Weapon kinds: arc (instant wedge), bullet (straight projectile), wand (lightning laser),
 # fan (several small papers). Every weapon belongs to one of three schools:
 # red / light melee, blue / ranged, green / heavy melee. Only matching scrolls
 # improve it.
@@ -290,10 +290,11 @@ const WEAPONS := {
 		"speed": 760.0, "pierce": 2, "radius": 8.0, "count": 1, "spread": 0.0,
 	},
 	"hat": {
-		"name": "会飞的礼帽", "kind": "hat", "damage": 13.5, "cooldown": 0.72,
-		"range": 340.0, "arc": 0.0, "knock": 200.0, "color": Color("#ef7888"),
-		"affinity": "guile", "school": "蓝 · 远程", "tag": "远程 · 回旋", "desc": "扔出去，再自己飞回来。\n去程回程都能削到人。",
-		"speed": 660.0, "pierce": 99, "radius": 13.0, "count": 1, "spread": 0.0,
+		"name": "引雷魔杖", "kind": "wand", "damage": 16.0, "cooldown": 0.72,
+		"range": 340.0, "arc": 0.0, "knock": 0.0, "color": Color("#55d7ee"),
+		"affinity": "guile", "school": "蓝 · 远程", "tag": "远程 · 闪电激光", "desc": "从杖尖射出一道惊雷；不穿透，也不击退。\n命中的敌人连同身旁小范围敌人都被减速，并各添一枚雷签。",
+		"speed": 660.0, "pierce": 0, "radius": 8.0, "count": 1, "spread": 0.0,
+		"slow": 0.85, "slow_radius": 64.0,
 	},
 	"salute": {
 		"name": "双响礼花枪", "kind": "twin", "damage": 8.5, "cooldown": 0.38,
@@ -583,8 +584,8 @@ const SKILL_SETS := {
 	],
 	"huike": [
 		{"id": "rewind", "name": "回环刻轮", "unlock": 1, "cd": 5.0,
-			"line": "掷出旋转刻轮穿透并减速；在尽头展开时滞涟漪，回旋折返时再割一次，回程增伤。",
-			"detail": "去回两段 · 去程穿透并减速 · 回程 +40% 伤害 · 两段都能叠刻印"},
+			"line": "掷出放大至 1.8 倍的旋转刻轮穿透并减速；在尽头展开更广的时滞涟漪，回旋折返时再割一次，回程增伤。",
+			"detail": "1.8 倍巨型刻轮 · 去回两段 · 去程穿透并减速 · 回程 +40% 伤害 · 两段都能叠刻印"},
 		{"id": "stillfield", "name": "停格石台", "unlock": 3, "cd": 8.2,
 			"line": "在指针处立起一座只定格的石台：约 1 秒后眩晕场内敌人，并立起一面只挡一次攻击的护盾；2.5 秒内未受击则消散，同时让时刃普攻附带额外回响伤害。",
 			"detail": "0 伤害力场 · 延迟眩晕 1.3 秒 · 一击护盾 2.5 秒 · 4 秒普攻余韵"},
@@ -717,10 +718,10 @@ const ACTOR_PATHS := {
 				{"name": "追雷", "desc": "每次闪步用雷签命中一名敌人，主动技能冷却缩短 0.25 秒。"},
 			]},
 		{"id": "jz_cloud", "name": "满堂雷云", "glyph": "云", "color": Color("#ee6876"),
-			"line": "礼帽飞到哪里，雷云就跟到哪里。",
+			"line": "闪电劈到哪里，雷云就跟到哪里。",
 			"levels": [
-				{"name": "回风拖云", "desc": "礼帽去程和回程都会留下约 1.5 秒的雷云尾迹；尾迹每 0.5 秒电击范围内敌人一次、伤害不高，但每朵云会给每个敌人补 1 枚雷签。"},
-				{"name": "接帽护身", "desc": "礼帽回到手中时震开身周敌人并清掉落进护圈的弹幕；被震到的每名敌人补 1 枚雷签。"},
+				{"name": "沿光拖云", "desc": "雷杖开火时沿光束留下 3 处约 1.5 秒的雷云尾迹；尾迹每 0.5 秒电击范围内敌人一次、伤害不高，但每朵云会给每个敌人补 1 枚雷签。"},
+				{"name": "引雷护身", "desc": "雷杖命中时在落点炸开一圈护身雷环并清掉落进护圈的弹幕；被电到的每名敌人补 1 枚雷签。"},
 				{"name": "落雷成云", "desc": "雷签引爆后，在原地留下一朵 2 秒小雷云：每 0.5 秒电击范围内敌人并补 1 枚雷签。普攻引爆出的雷云还会再织云，雷云引爆则不会无限续云。"},
 			]},
 	],

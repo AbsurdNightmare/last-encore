@@ -20,7 +20,7 @@ const SAVE_PATH := "user://last_encore_profile.json"
 const LEVEL_COSTS := [4, 7, 10, 13]
 const WEAPON_GLYPH = {
 	"drumsticks": "槌", "scissors": "剪", "stool": "凳", "horn": "号",
-	"hat": "帽", "program": "单", "umbrella": "伞", "ladle": "勺",
+	"hat": "杖", "program": "单", "umbrella": "伞", "ladle": "勺",
 	"salute": "枪",
 }
 const ROOM_GAP_X := 336.0
@@ -29,6 +29,7 @@ const CELL_W := 1212.0 + ROOM_GAP_X
 const CELL_H := 1212.0 + ROOM_GAP_Y
 const CORRIDOR_HALF := 90.0
 const WINDOW_RESOLUTIONS := [Vector2i(1280, 720), Vector2i(1440, 810), Vector2i(1600, 900), Vector2i(1920, 1080)]
+const REWIND_SIZE := 1.8
 
 # ---------- runtime state ----------
 var state = STATE_MENU
@@ -553,7 +554,7 @@ func _resume_saved_run() -> bool:
 	sim_time = float(snap.sim_time)
 	player = snap.player
 	for key in ["paths", "rhythm_stack", "rhythm_t", "echo_t", "guard_cd", "guard_ready", "guard_break_seq", "dash_mark_hit", "tempest_amp", "tempest_finale", "fusillade_duration", "spark_ended",
-			"jz_hat_seen", "jz_wake_t", "jz_cap_cd", "twin_volley_seq", "twin_hit_uids", "twin_b0", "twin_b1", "twin_bloom_done", "twin_link_left", "twin_reserved", "twin_chain_len",
+			"jz_cap_cd", "twin_volley_seq", "twin_hit_uids", "twin_b0", "twin_b1", "twin_bloom_done", "twin_link_left", "twin_reserved", "twin_chain_len",
 			"twin_expected_main", "twin_main_hits", "twin_boost_volley", "twin_bloom_enabled", "cloth_seq", "cloth_expire", "cloth_layers", "cloth_cd", "streak", "streak_last_seq"]:
 		if not player.has(key):
 			player[key] = {} if key == "paths" or key == "dash_mark_hit" else (2.0 if key == "fusillade_duration" else false if key in ["tempest_finale", "spark_ended", "guard_ready"] else 0.0)
@@ -754,7 +755,6 @@ func _build_sfx() -> void:
 		"swing": ["sfx_swing_1.ogg", "sfx_swing_2.ogg", "sfx_swing_3.ogg", "sfx_swing_4.ogg", "sfx_swing_5.ogg"],
 		"thread": ["sfx_thread_1.ogg", "sfx_thread_2.ogg"],
 		"cloth": ["sfx_cloth_1.ogg", "sfx_cloth_2.ogg", "sfx_cloth_3.ogg", "sfx_cloth_4.ogg"],
-		"hat": ["sfx_hat_1.ogg", "sfx_hat_2.ogg"],
 		"skill": ["sfx_power_1.ogg", "sfx_power_2.ogg", "sfx_power_3.ogg", "sfx_power_4.ogg"],
 		"dash": ["sfx_jump_1.ogg", "sfx_jump_2.ogg", "sfx_jump_3.ogg"],
 		"raw_zap": ["sfx_zap_1.ogg", "sfx_zap_2.ogg"],
@@ -772,6 +772,18 @@ func _build_sfx() -> void:
 				push_warning("Missing sound asset: %s" % file_name)
 		if not variants.is_empty():
 			sfx[key] = variants
+	# 惊蛰 v1.14: the wand is a rising electric laser, and its hit is a dry
+	# crack. Both are synthesized here so no flying-hat recording remains.
+	if not sfx.has("wand_fire"):
+		sfx["wand_fire"] = [
+			_make_wave(1180.0, 3100.0, 0.095, 0.16, 0.38),
+			_make_wave(1440.0, 2850.0, 0.105, 0.20, 0.36),
+		]
+	if not sfx.has("wand_zap"):
+		sfx["wand_zap"] = [
+			_make_wave(2100.0, 420.0, 0.11, 0.55, 0.30),
+			_make_wave(1700.0, 380.0, 0.12, 0.50, 0.28),
+		]
 
 
 # ---------- original looping score (synthesized for LAST ENCORE) ----------
@@ -1248,7 +1260,7 @@ func _make_player(ci: int) -> Dictionary:
 		"spark_ended": false,
 		"guard_ready": false, "guard_break_seq": 0,
 		"silk_slow_t": 0.0,
-		"jz_hat_seen": 0, "jz_wake_t": 0.0, "jz_cap_cd": 0.0,
+		"jz_cap_cd": 0.0,
 		"twin_volley_seq": -1, "twin_hit_uids": {}, "twin_b0": -1, "twin_b1": -1,
 		"twin_bloom_done": false, "twin_link_left": 0, "twin_reserved": {}, "twin_chain_len": 0,
 		"twin_expected_main": 0, "twin_main_hits": 0, "twin_boost_volley": false, "twin_bloom_enabled": false,
@@ -1297,8 +1309,6 @@ func _enter_floor(fi: int) -> void:
 	player.fusillade_t = 0.0
 	player.fusillade_tick = 0.0
 	player.curtain_seq = -1
-	player.jz_hat_seen = 0
-	player.jz_wake_t = 0.0
 	player.jz_cap_cd = 0.0
 	player.twin_volley_seq = -1
 	player.twin_hit_uids = {}
@@ -2105,7 +2115,7 @@ func _huike_cast_rewind(aim: Vector2, wd: float, sp: float) -> void:
 		dir = Vector2.RIGHT
 	p_bullets.append({
 		"kind": "chrono", "vis": "chrono", "pos": player.pos + dir * 26.0,
-		"vel": dir * 684.0, "damage": (20.0 + wd * 0.85) * sp, "radius": 16.0,
+		"vel": dir * 684.0, "damage": (20.0 + wd * 0.85) * sp, "radius": 16.0 * REWIND_SIZE,
 		"knock": 110.0, "color": D.GOLD.lightened(0.13), "base_color": D.GOLD.lightened(0.13),
 		"hit_ids": {}, "hits_left": 99, "life": 2.6, "age": 0.0,
 		"returning": false, "dwelling": false, "dwell_t": 0.0, "dwell_duration": 0.36,
@@ -2113,7 +2123,7 @@ func _huike_cast_rewind(aim: Vector2, wd: float, sp: float) -> void:
 		"range_left": 360.0, "return_speed": 765.0, "return_mult": 1.4,
 		"return_slow": 1.25, "turn_pulse": 0.0,
 	})
-	_add_ring(player.pos, 12.0, 52.0, D.GUILE_COLOR.lightened(0.15), 0.22, 2.8)
+	_add_ring(player.pos, 12.0 * REWIND_SIZE, 52.0 * REWIND_SIZE, D.GUILE_COLOR.lightened(0.15), 0.22, 2.8)
 	_burst(player.pos + dir * 24.0, D.GUILE_COLOR.lightened(0.22), 7, 180.0, 0.24, 2.3)
 	_play_sfx("swing", 1.18, -13.0)
 
@@ -4764,9 +4774,8 @@ func _do_attack() -> void:
 			_spawn_player_bullet(w, a, wd)
 		_add_ring(player.pos + aim * 24.0, 5.0, 30.0, w.color, 0.16, 2.0)
 		_play_sfx("swing", 1.1, -10.0)
-	elif w.kind == "hat":
-		_spawn_player_bullet(w, aim.angle(), wd)
-		_play_sfx("swing", 1.15, -9.0)
+	elif w.kind == "wand":
+		_fire_jz_wand(aim, wd)
 	if w.kind == "drumwave" and player.char == 0:
 		if _path_rank("ati_accent") >= 1 and player.attack_seq % 4 == 0 and not p_bullets.is_empty():
 			p_bullets[p_bullets.size() - 1]["heavy"] = true
@@ -4796,8 +4805,6 @@ func _spawn_player_bullet(w: Dictionary, ang: float, wd: float) -> void:
 	var vis = "note"
 	if w.kind == "fan":
 		vis = "paper"
-	elif w.kind == "hat":
-		vis = "hat"
 	elif w.kind == "twin":
 		vis = "salute"
 	elif w.kind == "drumwave":
@@ -4810,8 +4817,8 @@ func _spawn_player_bullet(w: Dictionary, ang: float, wd: float) -> void:
 	p_bullets.append({
 		"kind": w.kind, "vis": vis, "pos": player.pos + dir * 24.0, "vel": dir * _weapon_speed(w),
 		"damage": wd, "radius": w.radius, "knock": _weapon_knock(w), "color": w.color, "base_color": w.color,
-		"hit_ids": {}, "hits_left": int(w.pierce) + pierce_bonus, "life": (2.4 if w.kind == "hat" else w.range / maxf(1.0, _weapon_speed(w))),
-		"age": 0.0, "returning": false, "rot": ang, "spin": (13.0 if w.kind == "hat" else (5.0 if w.kind == "fan" else 0.0)), "wake_t": 0.07,
+		"hit_ids": {}, "hits_left": int(w.pierce) + pierce_bonus, "life": w.range / maxf(1.0, _weapon_speed(w)),
+		"age": 0.0, "returning": false, "rot": ang, "spin": (5.0 if w.kind == "fan" else 0.0),
 	})
 
 
@@ -4956,6 +4963,93 @@ func _twin_luck_payoff(at: Vector2) -> void:
 	_play_sfx("firework", 0.86, -5.0)
 
 
+func _jz_wand_tip(aim: Vector2) -> Vector2:
+	var f: Vector2 = aim.normalized()
+	if f.length_squared() < 0.01:
+		f = Vector2.UP
+	# Matches diorama._populate_jingzhe(): the left-hand baton tip is at local
+	# (-0.716, 1.057, 0.425), and player_view is scaled by 1.22. With the
+	# player's yaw mapping, local x points along (f.y, -f.x) in the play plane.
+	return player.pos + (Vector2(f.y, -f.x) * -0.716 + f * 0.425) * 1.22
+
+
+func _fire_jz_wand(aim: Vector2, wd: float) -> void:
+	# v1.14: 惊蛰's normal attack is a single, non-piercing lightning laser.
+	# All damage/slow/mark resolution is instant; the p_bullet record below is
+	# a short-lived render record only (never enters the generic collision loop).
+	var w: Dictionary = _weapon()
+	var dir: Vector2 = aim.normalized()
+	if dir.length_squared() < 0.01:
+		dir = Vector2.UP
+	var origin: Vector2 = _jz_wand_tip(dir)
+	var width: float = maxf(4.0, float(w.radius))
+	var reach: float = float(w.range)
+	var bounds: Rect2 = _room_rect(room_i).grow(-2.0)
+	var wall_t := 1000000.0
+	if absf(dir.x) > 0.0001:
+		wall_t = minf(wall_t, ((bounds.end.x if dir.x > 0.0 else bounds.position.x) - origin.x) / dir.x)
+	if absf(dir.y) > 0.0001:
+		wall_t = minf(wall_t, ((bounds.end.y if dir.y > 0.0 else bounds.position.y) - origin.y) / dir.y)
+	if wall_t > 0.0 and wall_t < reach:
+		reach = wall_t
+	var post_hit: Dictionary = _pillar_segment_hit(origin, origin + dir * reach, width)
+	if not post_hit.is_empty():
+		reach = clampf(origin.distance_to(post_hit.pos), 4.0, reach)
+	var best: Dictionary = {}
+	var best_t := INF
+	var best_along := 0.0
+	for e in enemies:
+		if e.dead or e.hp <= 0.0:
+			continue
+		var rel: Vector2 = e.pos - origin
+		var along: float = rel.dot(dir)
+		var rr: float = float(e.radius) + width
+		if along + rr < 0.0 or along - rr > reach:
+			continue
+		var across: float = absf(rel.x * dir.y - rel.y * dir.x)
+		if across > rr:
+			continue
+		var t_hit: float = along - sqrt(maxf(0.0, rr * rr - across * across))
+		if t_hit < best_t:
+			best_t = t_hit
+			best = e
+			best_along = along
+	var end_pos: Vector2 = origin + dir * reach
+	var slowdown_radius: float = float(w.get("slow_radius", 64.0))
+	if not best.is_empty():
+		# Stop on the first enemy: the beam endpoint is its ray projection.
+		end_pos = origin + dir * clampf(best_along, 0.0, reach)
+		var hit_pos: Vector2 = best.pos
+		var dealt: float = _damage_enemy(best, float(wd), w.color, true, true)
+		if dealt > 0.0:
+			for other in enemies.duplicate():
+				if other.dead or other.hp <= 0.0:
+					continue
+				if other.pos.distance_to(hit_pos) <= slowdown_radius + float(other.radius):
+					other.slow_t = maxf(other.slow_t, float(w.get("slow", 0.85)))
+					if int(player.char) == 3:
+						_apply_storm_mark(other)
+			_burst(hit_pos, w.color, 8, 210.0, 0.26, 2.4)
+			_add_ring(hit_pos, 6.0, slowdown_radius, D.GUILE_COLOR.lightened(0.2), 0.24, 2.4)
+			_flair("thunder_spark", hit_pos, fx_rng.randf_range(0.0, TAU), w.color, float(best.radius) + 25.0, 0.22)
+			_play_sfx("wand_zap", 1.0 + fx_rng.randf_range(-0.05, 0.05), -8.0)
+			if _path_rank("jz_cloud") >= 2 and float(player.get("jz_cap_cd", 0.0)) <= 0.0:
+				player.jz_cap_cd = 0.16
+				_jz_wand_guard(hit_pos)
+	if _path_rank("jz_cloud") >= 1:
+		var beam_len: float = origin.distance_to(end_pos)
+		if beam_len > 12.0:
+			for frac in [0.35, 0.65, 0.95]:
+				_spawn_jz_trail(origin + dir * beam_len * frac, false)
+	p_bullets.append({
+		"kind": "wand_laser", "vis": "wand_laser", "pos": origin, "origin": origin, "end": end_pos,
+		"age": 0.0, "life": 0.20, "max_life": 0.20, "rot": dir.angle(), "spin": 0.0,
+		"color": w.color, "base_color": w.color, "radius": width, "knock": 0.0, "damage": wd,
+		"hit_ids": {}, "hits_left": 0, "seed": fx_rng.randi_range(0, 1073741823),
+	})
+	_play_sfx("wand_fire", 1.0 + fx_rng.randf_range(-0.04, 0.04), -7.0)
+
+
 func _fire_curtain_finale(w: Dictionary, ang: float, wd: float) -> void:
 	var c: Dictionary = D.CHARS[4]
 	var dir: Vector2 = Vector2.from_angle(ang)
@@ -5000,7 +5094,7 @@ func _spawn_jz_cloud(at: Vector2) -> void:
 	_play_sfx("thunder", 1.12, -8.0)
 
 
-func _jz_catch_guard(at: Vector2) -> void:
+func _jz_wand_guard(at: Vector2) -> void:
 	var c: Dictionary = D.CHARS[3]
 	var radius: float = 124.0
 	var wd: float = _weapon_damage(_weapon())
@@ -5009,14 +5103,11 @@ func _jz_catch_guard(at: Vector2) -> void:
 		if e.dead or e.hp <= 0.0:
 			continue
 		if e.pos.distance_to(at) <= radius + e.radius:
-			var dir: Vector2 = (e.pos - at).normalized()
-			if dir.length_squared() < 0.01:
-				dir = Vector2.UP
 			_damage_enemy(e, 10.0 + wd * 0.24, D.GUILE_COLOR.lightened(0.22), false, false)
 			if e.dead or e.hp <= 0.0:
 				continue
-			_knock(e, dir, 290.0)
-			_apply_storm_mark(e)
+			if int(player.char) == 3:
+				_apply_storm_mark(e)
 			hit_any = true
 	var cleared: int = 0
 	for bi in range(e_bullets.size() - 1, -1, -1):
@@ -5031,10 +5122,10 @@ func _jz_catch_guard(at: Vector2) -> void:
 	screen_flash = maxf(screen_flash, 0.28)
 	flash_color = c.accent
 	if hit_any or cleared > 0:
-		_add_float(at + Vector2(0.0, -54.0), "回风护身", D.GUILE_COLOR.lightened(0.25), 17, 0.55)
+		_add_float(at + Vector2(0.0, -54.0), "引雷护身", D.GUILE_COLOR.lightened(0.25), 17, 0.55)
 	if cleared > 0:
 		_play_sfx("deflect", 1.1, -7.0)
-	_play_sfx("hat", 1.05, -7.0)
+	_play_sfx("wand_zap", 1.05, -7.0)
 
 
 func _break_curtain_cloth() -> void:
@@ -6165,6 +6256,12 @@ func _update_player_bullets(dt: float) -> void:
 		b.life -= dt
 		b.rot += b.spin * dt
 		var remove_it = false
+		if b.kind == "wand_laser":
+			# Visual-only record: damage/slow/marks were resolved when the beam
+			# was fired. It never chases, bounces, pierces or knocks.
+			if b.life <= 0.0:
+				p_bullets.remove_at(i)
+			continue
 		if b.kind == "note_core":
 			b.pos += b.vel * dt
 			var wall_rect: Rect2 = _room_rect(room_i).grow(-float(b.radius) * 0.45)
@@ -6243,15 +6340,15 @@ func _update_player_bullets(dt: float) -> void:
 						b.vel = Vector2.ZERO
 						b.hit_ids.clear()
 						b.spin = 17.5
-						_add_ring(b.pos, 20.0, 118.0, D.GUILE_COLOR.lightened(0.18), 0.38, 3.8)
-						_add_ring(b.pos, 7.0, 66.0, D.GOLD.lightened(0.14), 0.28, 2.8)
+						_add_ring(b.pos, 20.0 * REWIND_SIZE, 118.0 * REWIND_SIZE, D.GUILE_COLOR.lightened(0.18), 0.38, 3.8)
+						_add_ring(b.pos, 7.0 * REWIND_SIZE, 66.0 * REWIND_SIZE, D.GOLD.lightened(0.14), 0.28, 2.8)
 						_burst(b.pos, D.GUILE_COLOR.lightened(0.22), 16, 250.0, 0.38, 2.6)
 						_add_float(b.pos + Vector2(0.0, -34.0), "停 · 回拨", D.GOLD.lightened(0.16), 16, 0.46)
 						_play_sfx("tick", 0.72, -9.0)
 						for e in enemies.duplicate():
 							if e.dead or e.hp <= 0.0:
 								continue
-							if e.pos.distance_to(b.pos) <= 102.0 + float(e.radius):
+							if e.pos.distance_to(b.pos) <= 102.0 * REWIND_SIZE + float(e.radius):
 								e.slow_t = maxf(e.slow_t, 1.35)
 								_huike_mark(e)
 				else:
@@ -6262,18 +6359,18 @@ func _update_player_bullets(dt: float) -> void:
 						b.hit_ids.clear()
 						b.color = D.GUILE_COLOR.lightened(0.25)
 						b.spin = 13.0
-						_add_ring(b.pos, 10.0, 56.0, D.GOLD.lightened(0.15), 0.24, 2.6)
+						_add_ring(b.pos, 10.0 * REWIND_SIZE, 56.0 * REWIND_SIZE, D.GOLD.lightened(0.15), 0.24, 2.6)
 						_play_sfx("tick", 1.06, -13.0)
 			else:
 				var home: Vector2 = player.pos - b.pos
 				if home.length() < 30.0:
-					_add_ring(player.pos, 8.0, 44.0, D.GUILE_COLOR.lightened(0.2), 0.2, 2.6)
+					_add_ring(player.pos, 8.0 * REWIND_SIZE, 44.0 * REWIND_SIZE, D.GUILE_COLOR.lightened(0.2), 0.2, 2.6)
 					remove_it = true
 				else:
 					b.pos += home.normalized() * float(b.get("return_speed", 900.0)) * dt
 			if float(b.get("age", 0.0)) > 3.1:
 				remove_it = true
-		elif b.kind == "hat" or b.kind == "riff":
+		elif b.kind == "riff":
 			var turn_at: float = float(b.get("return_at", 0.42))
 			if not b.returning and b.age >= turn_at:
 				b.returning = true
@@ -6286,20 +6383,12 @@ func _update_player_bullets(dt: float) -> void:
 			if b.returning:
 				var delta = player.pos - b.pos
 				if delta.length() < 28.0:
-					if b.kind == "hat" and player.char == 3 and _path_rank("jz_cloud") >= 2 and float(player.get("jz_cap_cd", 0.0)) <= 0.0:
-						player.jz_cap_cd = 0.16
-						_jz_catch_guard(player.pos)
 					remove_it = true
 				else:
 					var chase_speed: float = float(b.get("return_speed", 900.0))
 					b.pos += delta.normalized() * chase_speed * dt
 			else:
 				b.pos += b.vel * dt
-			if b.kind == "hat" and player.char == 3 and _path_rank("jz_cloud") >= 1:
-				b["wake_t"] = float(b.get("wake_t", 0.0)) - dt
-				if b.age > 0.05 and float(b.wake_t) <= 0.0:
-					b.wake_t = 0.155
-					_spawn_jz_trail(b.pos, bool(b.returning))
 			if b.age > 2.4:
 				remove_it = true
 			if b.kind == "riff" and (b.life <= 0.0 or not _room_rect(room_i).grow(34.0).has_point(b.pos)):
@@ -6472,7 +6561,7 @@ func _update_player_bullets(dt: float) -> void:
 						b.hits_left = -1
 						remove_it = true
 						break
-				elif b.kind != "hat" and b.kind != "riff":
+				elif b.kind != "riff":
 					b.hits_left -= 1
 					if b.hits_left < 0:
 						remove_it = true
@@ -7405,6 +7494,41 @@ func _draw_jingzhe_fx() -> void:
 		draw_circle(center, 3.2, D.CREAM)
 		draw_arc(center, 28.0, float(b.rot), float(b.rot) + PI * 1.35, 18, _alpha(cyan, 0.92), 2.1, true)
 		draw_arc(center, 19.0, float(b.rot) + PI, float(b.rot) + PI * 1.6, 12, _alpha(D.CREAM, 0.6), 1.2, true)
+	# v1.14: projected electric filaments layered over the real 3D wand beam.
+	for b in p_bullets:
+		if String(b.get("vis", "")) != "wand_laser":
+			continue
+		var h: float = 1.057 * 1.22
+		var sa: Vector2 = diorama.screen_of(b.origin, h)
+		var sb: Vector2 = diorama.screen_of(b.end, h)
+		var bd: Vector2 = sb - sa
+		if bd.length_squared() < 4.0:
+			continue
+		var bn: Vector2 = bd.normalized()
+		var bs: Vector2 = Vector2(-bn.y, bn.x)
+		var bcol: Color = b.color
+		var bfade: float = clampf(float(b.life) / 0.12, 0.0, 1.0)
+		var jitter_seed: float = float(int(b.get("seed", 0)) % 1009) * 0.013
+		var flick: float = float(int(float(b.age) * 48.0))
+		draw_line(sa, sb, _alpha(bcol, 0.10 * bfade), 24.0, true)
+		draw_line(sa, sb, _alpha(bcol, 0.26 * bfade), 11.0, true)
+		draw_line(sa, sb, _alpha(bcol.lightened(0.62), 0.88 * bfade), 3.4, true)
+		draw_line(sa, sb, _alpha(D.CREAM, 0.95 * bfade), 1.25, true)
+		for strand in range(2):
+			var pts := PackedVector2Array()
+			var segs: int = 16
+			var amp: float = 11.0 if strand == 0 else 5.0
+			for j in range(segs + 1):
+				var k: float = float(j) / float(segs)
+				var off: float = sin(k * 21.0 + flick * 1.9 + jitter_seed + float(strand) * 2.2) * amp * sin(k * PI)
+				off += sin(k * 51.0 - flick * 2.6 + float(strand)) * amp * 0.35 * sin(k * PI)
+				pts.append(sa + bd * k + bs * off)
+			draw_polyline(pts, _alpha(bcol.lightened(0.58), (0.78 if strand == 0 else 0.95) * bfade), 2.3 if strand == 0 else 1.5, true)
+		for j in range(5):
+			var ang2: float = float(b.rot) + float(j) * 1.37 + jitter_seed * 0.3
+			var rr: float = 11.0 + float(j % 3) * 8.0
+			var sp: Vector2 = sb + Vector2.from_angle(ang2) * rr
+			draw_line(sp, sp + Vector2.from_angle(ang2 + 0.7) * 5.0, _alpha(D.CREAM, 0.85 * bfade), 1.4, true)
 	# Three 雷签 on an enemy detonate into a close-range thunderclap.
 	for e in enemies:
 		if e.dead or e.hp <= 0.0:
@@ -8615,15 +8739,8 @@ func _draw_telegraphs() -> void:
 func _draw_player_bullets() -> void:
 	for b in p_bullets:
 		var col = b.color
-		if b.vis == "hat":
-			draw_set_transform(b.pos, b.rot, Vector2.ONE)
-			draw_circle(Vector2.ZERO, 4.0, Color(0.98, 0.82, 0.55, 0.18))
-			_oval(Vector2.ZERO, 14.5, 9.5, Color("#3c1726"))
-			_oval(Vector2.ZERO, 12.5, 7.8, col)
-			draw_circle(Vector2.ZERO, 6.8, Color("#3c1726"))
-			draw_circle(Vector2.ZERO, 5.5, col)
-			draw_arc(Vector2.ZERO, 5.4, 0.0, TAU, 14, _alpha(Color("#f6d69d"), 0.9), 1.6, true)
-			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		if b.vis == "wand_laser":
+			continue
 		elif b.vis == "paper":
 			draw_set_transform(b.pos, b.rot, Vector2.ONE)
 			_poly([Vector2(10, 0), Vector2(-8, -6), Vector2(-4, 0), Vector2(-8, 6)], _alpha(col, 0.96))

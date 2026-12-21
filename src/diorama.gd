@@ -2974,6 +2974,8 @@ func _sync_enemies() -> void:
 var p_mesh: SphereMesh
 var e_mesh: SphereMesh
 var chrono_wheel_views: Array = []
+var wand_beam_views: Array = []
+const WAND_TIP_HEIGHT := 1.057 * 1.22
 
 
 func _make_chrono_wheel() -> Dictionary:
@@ -2999,6 +3001,117 @@ func _make_chrono_wheel() -> Dictionary:
 	_mi(rig, _box(Vector3(0.034, 0.028, 0.126)), hub_mat, Vector3(0.0, 0.086, 0.055))
 	_mi(rig, _sph(0.052, 16), hub_mat, Vector3(0.0, 0.084, 0.0), Vector3.ZERO, Vector3(1.0, 0.55, 1.0))
 	return {"root": rig, "ring_mat": ring_mat, "bright_mat": bright_mat, "hub_mat": hub_mat}
+
+
+func _make_wand_beam() -> Dictionary:
+	# v1.14 惊蛰: a volumetric cyan laser plus two independent jagged lightning
+	# filaments. It starts at the baton tip in the performer's left hand.
+	var root := Node3D.new()
+	root.name = "WandLightning"
+	actors.add_child(root)
+	root.visible = false
+	var core_mat := _m(Color("#f2feff"), 0.25, 0.0, 2.6)
+	core_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var glow_mat := StandardMaterial3D.new()
+	glow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	glow_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	glow_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	glow_mat.albedo_color = Color(0.22, 0.85, 1.0, 0.30)
+	var bolt_mat := StandardMaterial3D.new()
+	bolt_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bolt_mat.albedo_color = Color("#9eefff")
+	var hot_mat := StandardMaterial3D.new()
+	hot_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	hot_mat.albedo_color = Color("#fffbe0")
+	var core := _mi(root, _box(Vector3(0.042, 0.042, 1.0)), core_mat)
+	var sheath := _mi(root, _box(Vector3(0.18, 0.16, 1.0)), glow_mat)
+	core.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	sheath.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var bolts: Array = []
+	var hot: Array = []
+	for i in range(9):
+		var bm := _mi(root, _box(Vector3(0.030, 0.030, 1.0)), bolt_mat)
+		bm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		bolts.append(bm)
+		var hm := _mi(root, _box(Vector3(0.019, 0.019, 1.0)), hot_mat)
+		hm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		hot.append(hm)
+	var head := _mi(root, _sph(0.10, 14), glow_mat)
+	var tip := _mi(root, _sph(0.065, 15), core_mat)
+	head.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	tip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return {"root": root, "core": core, "sheath": sheath, "bolts": bolts, "hot": hot,
+		"head": head, "tip": tip, "core_mat": core_mat, "glow_mat": glow_mat,
+		"bolt_mat": bolt_mat, "hot_mat": hot_mat}
+
+
+func _shape_wand_bolt(parts: Array, rng: RandomNumberGenerator, length: float, amplitude: float) -> void:
+	var prev := Vector3.ZERO
+	var n: int = parts.size()
+	for i in range(n):
+		var pt := Vector3(rng.randf_range(-amplitude, amplitude),
+			rng.randf_range(-amplitude * 0.32, amplitude * 0.32), length * float(i + 1) / float(n))
+		if i == n - 1:
+			pt = Vector3(0.0, 0.0, length)
+		var seg := pt - prev
+		var mi: MeshInstance3D = parts[i]
+		mi.position = (prev + pt) * 0.5
+		mi.scale = Vector3(1.0, 1.0, maxf(seg.length(), 0.008))
+		mi.rotation = Vector3(-atan2(seg.y, sqrt(seg.x * seg.x + seg.z * seg.z)), atan2(seg.x, seg.z), 0.0)
+		prev = pt
+
+
+func _sync_wand_beams() -> void:
+	var count := 0
+	for b in game.p_bullets:
+		if String(b.get("vis", "")) != "wand_laser":
+			continue
+		while wand_beam_views.size() <= count:
+			wand_beam_views.append(_make_wand_beam())
+		var v: Dictionary = wand_beam_views[count]
+		count += 1
+		var root: Node3D = v["root"]
+		var origin: Vector2 = b.get("origin", b.pos)
+		var endpoint: Vector2 = b.get("end", origin)
+		var delta: Vector2 = endpoint - origin
+		if delta.length_squared() < 0.0001:
+			root.visible = false
+			continue
+		var length: float = delta.length() * SCALE
+		root.visible = true
+		root.position = w3(origin, WAND_TIP_HEIGHT)
+		root.rotation = Vector3(0.0, PI * 0.5 - delta.angle(), 0.0)
+		var rem: float = clampf(float(b.get("life", 0.0)) / maxf(float(b.get("max_life", 0.20)), 0.01), 0.0, 1.0)
+		var pulse: float = 0.88 + 0.12 * sin(float(game.anim_time) * 55.0 + float(b.get("rot", 0.0)) * 3.0)
+		var wc: Color = b.get("color", Color("#55d7ee"))
+		var core: MeshInstance3D = v["core"]
+		core.position = Vector3(0.0, 0.0, length * 0.5)
+		core.scale = Vector3(1.0 + 0.25 * (1.0 - rem), 1.0 + 0.25 * (1.0 - rem), length)
+		(core.material_override as StandardMaterial3D).albedo_color = wc.lightened(0.78)
+		var sheath: MeshInstance3D = v["sheath"]
+		sheath.position = Vector3(0.0, 0.0, length * 0.5)
+		sheath.scale = Vector3(pulse, pulse, length)
+		var gm: StandardMaterial3D = v["glow_mat"]
+		gm.albedo_color = Color(wc.r * 0.55, wc.g * 0.9, wc.b, (0.20 + 0.14 * rem) * pulse)
+		(v["head"] as MeshInstance3D).position = Vector3(0.0, 0.0, length)
+		(v["head"] as MeshInstance3D).scale = Vector3.ONE * (0.85 + 0.28 * rem)
+		(v["tip"] as MeshInstance3D).position = Vector3.ZERO
+		(v["tip"] as MeshInstance3D).scale = Vector3.ONE * pulse
+		var rng := RandomNumberGenerator.new()
+		rng.seed = int(b.get("seed", 0)) + int(float(b.get("age", 0.0)) * 48.0) * 977
+		_shape_wand_bolt(v["bolts"], rng, length, 0.13)
+		_shape_wand_bolt(v["hot"], rng, length, 0.045)
+		var bolt_mat: StandardMaterial3D = v["bolt_mat"]
+		bolt_mat.albedo_color = wc.lightened(0.45)
+		bolt_mat.emission_enabled = true
+		bolt_mat.emission = wc
+		bolt_mat.emission_energy_multiplier = 1.3 + 1.6 * rem
+		var hm: StandardMaterial3D = v["hot_mat"]
+		hm.emission_enabled = true
+		hm.emission = Color("#e9fcff")
+		hm.emission_energy_multiplier = 2.2 + 1.2 * rem
+	for i in range(count, wand_beam_views.size()):
+		(wand_beam_views[i]["root"] as Node3D).visible = false
 
 
 func _ensure_bullet_pool(nodes: Array, mats: Array, count: int, enemy: bool) -> void:
@@ -3034,7 +3147,7 @@ func _sync_bullets() -> void:
 		var b: Dictionary = pb[i]
 		var node: MeshInstance3D = p_nodes[i]
 		var pvis := String(b.get("vis", ""))
-		if pvis == "wave" or pvis == "silkline" or pvis == "cubebolt" or pvis == "note":
+		if pvis == "wave" or pvis == "silkline" or pvis == "cubebolt" or pvis == "note" or pvis == "wand_laser":
 			# These three signature instruments and split notes are drawn as
 			# crisp projected shapes by game._draw_weapon_fx_3d().
 			node.visible = false
@@ -3107,6 +3220,7 @@ func _sync_bullets() -> void:
 		em.emission_energy_multiplier = 1.25
 	for i in range(mini(eb.size(), 240), e_nodes.size()):
 		e_nodes[i].visible = false
+	_sync_wand_beams()
 	_hide_unused_special_bullets()
 
 
