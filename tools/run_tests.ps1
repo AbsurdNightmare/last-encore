@@ -33,11 +33,13 @@ try {
         @{ Name = "molten_opera"; Script = "res://tests/molten_opera.gd" }
         @{ Name = "combat_load"; Script = "res://tests/combat_load.gd" }
         @{ Name = "boss_ultimates"; Script = "res://tests/boss_ultimates.gd" }
-        @{ Name = "boss_lab"; Script = "res://tests/boss_lab.gd" }
         @{ Name = "boss_redesigns"; Script = "res://tests/boss_redesigns.gd" }
         @{ Name = "choir_split"; Script = "res://tests/choir_split.gd" }
         @{ Name = "bell_temple_slam"; Script = "res://tests/bell_temple_slam.gd" }
         @{ Name = "diva_current"; Script = "res://tests/diva_current.gd" }
+        @{ Name = "queen_masks"; Script = "res://tests/queen_masks.gd" }
+        @{ Name = "moon_cocoon"; Script = "res://tests/moon_cocoon.gd" }
+        @{ Name = "forge_embers"; Script = "res://tests/forge_embers.gd" }
     )
     if (-not $Quick) {
         $tests += @{ Name = "deep"; Script = "res://tests/deep_smoke.gd" }
@@ -51,7 +53,7 @@ try {
         $output = & $godot --headless --path $projectRoot --quit-after 12000 --script $test.Script 2>&1
         $code = $LASTEXITCODE
         $ErrorActionPreference = $oldEap
-        $output | Where-Object { "$_" -match "^(ok |FAIL |PERF |SMOKE DONE|CONTROLS DONE|RELICS DONE|SPECIAL ROOMS DONE|COMBO DONE|STATS DONE|MOLTEN OPERA DONE|COMBAT LOAD DONE|BOSS ULTIMATES DONE|BOSS LAB DONE|BOSS REDESIGNS DONE|CHOIR SPLIT DONE|BELL TEMPLE SLAM DONE|DIVA CURRENT DONE|DEEP DONE|SCRIPT ERROR|Parse Error)" } | ForEach-Object { Write-Host $_ }
+	        $output | Where-Object { "$_" -match "^(ok |FAIL |PERF |SMOKE DONE|CONTROLS DONE|RELICS DONE|SPECIAL ROOMS DONE|COMBO DONE|STATS DONE|MOLTEN OPERA DONE|COMBAT LOAD DONE|BOSS ULTIMATES DONE|BOSS REDESIGNS DONE|CHOIR SPLIT DONE|BELL TEMPLE SLAM DONE|DIVA CURRENT DONE|QUEEN MASKS DONE|MOON COCOON DONE|FORGE EMBERS DONE|DEEP DONE|SCRIPT ERROR|Parse Error)" } | ForEach-Object { Write-Host $_ }
         $scriptErrors = @($output | Where-Object { "$_" -match 'SCRIPT ERROR|Parse Error|^FAIL ' })
         $finished = @($output | Where-Object { "$_" -match '^[A-Z ]+ DONE fails=0' }).Count -gt 0
         if ($code -ne 0 -or $scriptErrors.Count -gt 0 -or -not $finished) {

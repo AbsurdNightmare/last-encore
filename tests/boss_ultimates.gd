@@ -49,6 +49,12 @@ func run() -> void:
 		boss.hp = float(boss.max_hp) * 0.56
 		boss.attack_t = 0.0
 		g._update_enemies(1.0 / 60.0)
+		if ni == 4:
+			check(g.boss_ultimate.is_empty() and String(g.queen_stage_state.get("mode", "")) == "masks", "night 5 enters the persistent four-mask phase instead of a one-off ultimate")
+			continue
+		if ni == 5:
+			check(g.boss_ultimate.is_empty() and not bool(boss.get("paper_cocoon_active", true)) and float(boss.get("paper_spin_cd", 0.0)) > 0.0, "night 6 uses the persistent paper-cocoon and blink-spin phases instead of a one-off ultimate")
+			continue
 		check(not g.boss_ultimate.is_empty() and String(g.boss_ultimate.get("kind", "")) == String(expected[ni]), "night %d starts its unique ultimate" % (ni + 1))
 		check(g.boss_ultimate.get("name", "") == g.BOSS_ULTIMATE_NAMES[ni], "night %d ultimate name matches HUD contract" % (ni + 1))
 		var lava_checked := false
@@ -90,11 +96,11 @@ func run() -> void:
 		g._update_enemies(1.0 / 60.0)
 		check(not String(g.boss_ultimate.get("kind", "")) == String(expected[ni]), "night %d ultimate cannot retrigger" % (ni + 1))
 		if ni == 1:
-			boss.ultimate_cd = 0.0
+			boss.choir_attack_cd = 0.0
 			boss.stun_t = 0.0
 			boss.hp = float(boss.max_hp) * 0.40
 			g._update_enemies(0.1)
-			check(not g.boss_ultimate.is_empty() and String(g.boss_ultimate.get("kind", "")) == String(expected[ni]), "reworked headliner %d repeats its signature after cooldown" % (ni + 1))
+			check(not g.boss_ultimate.is_empty() and String(g.boss_ultimate.get("kind", "")) == String(expected[ni]) and int(g.boss_ultimate.data.get("stage", 0)) == 2, "permanent split chorus keeps firing new two-voice phrases between cooldowns")
 	g._clear_transients()
 	g.night_i = 0
 	g.room_i = 1
@@ -124,19 +130,9 @@ func run() -> void:
 	for i in range(75): g._update_boss_ultimate(1.0 / 60.0, db)
 	check(g.player.pos.distance_to(g._room_center(g.room_i)) < 270.0, "standing in the open coral vortex drags the player toward the core")
 	g._clear_transients(); g.night_i = 4
-	g.player.pos = g._room_center(g.room_i) + Vector2(0.0, 360.0); g.player.iframe = 999.0
-	g._spawn_boss(false, g._room_center(g.room_i)); var mb: Dictionary = g.enemies[0]; mb.spawn_t = 0.0
-	g._start_boss_ultimate(mb)
-	for i in range(170): g._update_boss_ultimate(1.0 / 60.0, mb)
-	check(int(g.boss_ultimate.get("data", {}).get("fired", {}).size()) == 4, "ignoring four masks releases all four six-bullet rings")
-	g._clear_transients(); g.night_i = 5
-	g.player.pos = g._room_center(g.room_i); g.player.hp = 99999.0; g.player.iframe = 0.0
-	g._spawn_boss(false, g._room_center(g.room_i) + Vector2(0.0, -120.0)); var pb: Dictionary = g.enemies[0]; pb.spawn_t = 0.0
-	g._start_boss_ultimate(pb)
-	for i in range(246):
-		g._update_boss_ultimate(1.0 / 60.0, pb)
-		g.player.iframe = maxf(0.0, float(g.player.iframe) - 1.0 / 60.0)
-	check(float(g.player.hp) < 99999.0, "standing off the moon-white final petal is blasted")
+	g._spawn_boss(false, g._room_center(g.room_i)); var mb: Dictionary = g.enemies[0]; mb.spawn_t = 0.0; mb.hp = float(mb.max_hp) * 0.56
+	g._update_enemies(1.0 / 60.0)
+	check(String(g.queen_stage_state.get("mode", "")) == "masks" and g.queen_stage_state.masks.size() == 4, "phase-two queen deploys four independent moving masks")
 	print("BOSS ULTIMATES DONE fails=", failures)
 	g.queue_free()
 	await process_frame

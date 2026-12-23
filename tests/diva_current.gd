@@ -64,10 +64,18 @@ func run() -> void:
 	g.run_nights = [0, 1, 2]
 	g._enter_floor(0)
 
-	# --- Phase two: three warned, direction-locking fan waves.
+	# --- Phase two: three unwarned, straight strip waves, 1.3 seconds apart.
 	var wb: Dictionary = setup("waves")
 	var wd: Dictionary = g.boss_ultimate.data
 	check(String(wd.mode) == "waves" and wd.waves.size() == 3, "phase-two diva prepares exactly three current waves")
+	var wave_timing_ok := true
+	for wi in range(3):
+		var wave_cfg: Dictionary = wd.waves[wi]
+		if not is_equal_approx(float(wave_cfg.spawn_t), float(wave_cfg.launch_t)) or not is_equal_approx(float(wave_cfg.speed), 400.0):
+			wave_timing_ok = false
+		if wi > 0 and not is_equal_approx(float(wave_cfg.launch_t) - float(wd.waves[wi - 1].launch_t), 1.30):
+			wave_timing_ok = false
+	check(wave_timing_ok and is_equal_approx(float(wd.waves[0].launch_t), float(g.boss_ultimate.intro)), "waves launch with no warning, travel at 400px/s and pause 1.3 seconds between casts")
 	var origin: Vector2 = wd.waves[0].origin
 	var initial_dir: Vector2 = Vector2.from_angle(float(wd.waves[0].angle))
 	g.player.pos = origin + initial_dir * 300.0
@@ -78,9 +86,9 @@ func run() -> void:
 	var wave_seg = g.diorama.diva_wave_views[0].segments[0]
 	check(wave_seg is Node3D and wave_seg.get_child(0) is MeshInstance3D and wave_seg.get_child(1) is MeshInstance3D, "each wave is built from 3D water and foam meshes")
 	advance_frames(50)
-	check(is_equal_approx(float(g.player.hp), 1000.0), "tracking warning ripple is harmless before launch")
+	check(bool(wd.waves[0].launched) and is_equal_approx(float(g.player.hp), 1000.0), "the first wave appears immediately on its launch beat and has not reached a distant player yet")
 	advance_frames(32)
-	check(is_equal_approx(float(g.player.hp), 988.0), "the expanding wave band deals 12 once")
+	check(is_equal_approx(float(g.player.hp), 988.0), "the unwarned 400px/s strip wave wall deals 12 once")
 	advance_frames(24)
 	check(is_equal_approx(float(g.player.hp), 988.0), "one wave cannot hit the same player twice")
 
@@ -130,24 +138,17 @@ func run() -> void:
 	advance_frames(28)
 	check(bool(vd.final_done) and is_equal_approx(float(g.player.hp), 1000.0), "the calmed vortex does no final explosion damage")
 
-	# Missing anchors: staying in the core takes the final burst and knockback.
+	# Missing anchors: the final burst fills the whole arena, even far outside
+	# the old 150px core.
 	var ub: Dictionary = setup("vortex")
 	var ud: Dictionary = g.boss_ultimate.data
-	g.player.pos = ub.pos
+	g.player.pos = ud.center + Vector2(0.0, 500.0)
 	g.player.iframe = 0.0
-	advance_frames(300)
-	check(bool(ud.final_done) and is_equal_approx(float(g.player.hp), 978.0), "an uncleared vortex blasts a player still in the 150px core for 22")
+	g.boss_ultimate.elapsed = float(ud.impact_t) - 1.0 / 120.0
+	advance_frames(1)
+	check(bool(ud.final_done) and is_equal_approx(float(g.player.hp), 978.0), "an uncleared vortex blasts a player 500px from the core for 22")
 	g.diorama._sync_diva_current_3d()
 	check(g.diorama.diva_vortex_view.burst_rings[0].node.visible, "the failed core check launches visible 3D shock rings")
-
-	# Trial shortcuts let the tester inspect both phrases directly.
-	g._start_boss_lab(3)
-	check(String(g.boss_ultimate.data.mode) == "waves", "diva trial opens on the three-wave phrase")
-	g._on_key(KEY_T)
-	check(String(g.boss_ultimate.data.mode) == "vortex" and is_equal_approx(float(g.enemies[0].hp), float(g.enemies[0].max_hp) * 0.30), "T switches the diva trial to the phase-three vortex")
-	advance_frames(12)
-	g._on_key(KEY_R)
-	check(not g.boss_ultimate.is_empty() and float(g.boss_ultimate.elapsed) < 0.02, "R replays the selected diva trial mode")
 
 	print("DIVA CURRENT DONE fails=", failures)
 	g.queue_free()

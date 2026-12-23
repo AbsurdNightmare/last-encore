@@ -118,27 +118,36 @@ func run() -> void:
 	g._update_enemies(1.0 / 60.0)
 	check(not g.boss_ultimate.is_empty() and int(g.boss_ultimate.data.stage) == 2 and g.boss_ultimate.data.bells.size() == 5, "entering phase three starts the five-bell peal")
 	check(bool(fb.get("hidden", false)) and is_zero_approx(g._damage_enemy(fb, 100.0, D.GOLD, false, false)), "the phase-three final bell vanishes and cannot be damaged")
-	var expected_impacts: Array = [1.27, 1.99, 2.71, 3.43, 4.15]
+	var expected_impacts: Array = [1.37, 2.19, 3.01, 3.83, 4.65]
 	var impact_times_ok := true
 	for i in range(5):
 		if not is_equal_approx(float(g.boss_ultimate.data.bells[i].impact_t), float(expected_impacts[i])):
 			impact_times_ok = false
-	check(impact_times_ok, "five temple bells land at 1.27, 1.99, 2.71, 3.43 and 4.15 seconds")
+	check(impact_times_ok, "five temple bells land at 0.82-second intervals with enough escape time")
+	# Each bell is summoned onto the player's current position and tracks on its
+	# own schedule, so moving between bells leaves distinct chase points.
+	fb = setup_bell(2)
+	g.player.pos = g._room_center(1)
+	advance_ult(0.82)
+	g.player.pos = g._room_center(1) + Vector2(190.0, 0.0)
+	advance_ult(0.62)
+	check(bool(g.boss_ultimate.data.bells[0].initialized) and bool(g.boss_ultimate.data.bells[1].initialized), "successive phase-three bells each start chasing the player on their own spawn beat")
+	check((g.boss_ultimate.data.bells[0].pos as Vector2).distance_to(g.boss_ultimate.data.bells[1].pos) > 120.0, "five bells no longer stack onto one stale landing point")
 
 	# Standing still lets each independently tracked bell land. Iframe gaps of
-	# 0.72s let all five real hits resolve; cracks remain after the boss returns.
+	# 0.82s between bells lets all five real hits resolve; cracks remain.
 	fb = setup_bell(2)
 	check(bool(fb.get("hidden", false)), "phase-three peal hides the caster from the opening")
 	g.player.pos = g._room_center(1)
 	# Keep the player fixed: every bell starts/tracks onto the same point.
 	for i in range(5):
 		g.boss_ultimate.data.bells[i].pos = g.player.pos
-	advance_ult(4.30)
+	advance_ult(4.70)
 	check(int(g.boss_ultimate.data.impact_count) == 5, "all five temple bells land in one peal")
 	check(is_equal_approx(float(g.player.hp), 925.0), "five phase-three bell hits deal five times 15 damage")
 	check(g.ground_cracks.size() == 5 and g.ground_debris.size() >= 60, "each of the five impacts leaves its own fracture and debris burst")
 	check(not g.boss_ultimate.is_empty() and bool(fb.get("hidden", false)), "the caster stays hidden through the final impact")
-	advance_ult(0.90)
+	advance_ult(1.00)
 	check(g.boss_ultimate.is_empty() and not bool(fb.get("hidden", true)) and not bool(fb.get("dormant", true)), "after the peal the final bell reforms and enters its break")
 	check(g.ground_cracks.size() == 5, "floor fractures persist after the boss returns")
 	g._update_effects(3.3)
@@ -162,17 +171,9 @@ func run() -> void:
 	check(not used and is_zero_approx(float(g.player.skill_cd)), "bell stun blocks starting an active skill")
 	g.player.bell_stun_t = 0.0
 
-	# Lab shortcut T toggles the Final Bell between single-slam and five-peal.
-	g._go_title()
-	g._start_boss_lab(2)
-	check(int(g.boss_ultimate.data.stage) == 1 and g.boss_ultimate.data.bells.size() == 1, "boss trial opens Final Bell on the phase-two single slam")
-	g._on_key(KEY_T)
-	check(int(g.boss_ultimate.data.stage) == 2 and g.boss_ultimate.data.bells.size() == 5 and bool(g.enemies[0].get("hidden", false)), "T immediately switches the trial to the five-bell phase")
-	g._on_key(KEY_R)
-	check(int(g.boss_ultimate.data.stage) == 2 and is_equal_approx(float(g.boss_ultimate.elapsed), 0.0), "R replays the currently selected bell phase")
-
 	# Presentation contract: the bells, sigils, shockwaves, stone chips and floor
 	# fractures are real 3D meshes instead of the former Canvas drawing.
+	setup_bell(2)
 	await process_frame
 	await process_frame
 	check(g.diorama.temple_bell_views.size() >= 1, "Final Bell allocates real 3D bell views")

@@ -22,13 +22,8 @@ const VICTORY_BUTTON := Rect2(466, 592, 348, 52)
 const TITLE_CONTINUE := Rect2(820, 344, 360, 52)
 const TITLE_NEW := Rect2(820, 408, 360, 52)
 const TITLE_SETTINGS := Rect2(820, 472, 360, 52)
-const TITLE_BOSS_LAB := Rect2(820, 536, 360, 44)
-const TITLE_QUIT := Rect2(820, 590, 360, 38)
-const TITLE_DEV := Rect2(820, 638, 360, 28)
-const BOSS_LAB_BACK := Rect2(64, 640, 190, 40)
-const BOSS_LAB_STAGE := Rect2(760, 681, 108, 31)
-const BOSS_LAB_REPLAY := Rect2(876, 681, 168, 31)
-const BOSS_LAB_HOME := Rect2(1056, 681, 172, 31)
+const TITLE_QUIT := Rect2(820, 540, 360, 44)
+const TITLE_DEV := Rect2(820, 594, 360, 32)
 const LOBBY_DEV_RECT := Rect2(716, 650, 136, 46)
 const LOBBY_BACK := Rect2(64, 636, 170, 38)
 const LOBBY_STATS_RECT := Rect2(870, 650, 128, 46)
@@ -205,26 +200,18 @@ func draw_hud() -> void:
 	g.draw_rect(Rect2(0, 0, 1280, 80), _a(INK, 0.985))
 	_rule(0.0, 1280.0, 79.5, _a(GOLD, 0.22))
 	_text_fit(g.f_display, "终场铃", 32.0, 38.0, 26, 160.0, CREAM, 20)
-	if bool(g.boss_lab_active):
-		_text_fit(g.f_sans, "试招舞台  ·  %s" % f.title, 32.0, 61.0, 12, 160.0, SOFT, 9)
-	else:
-		_text_fit(g.f_sans, "%s  ·  %s" % [D.night_label(int(g.floor_i)), f.title], 32.0, 61.0, 12, 160.0, SOFT, 9)
+	_text_fit(g.f_sans, "%s  ·  %s" % [D.night_label(int(g.floor_i)), f.title], 32.0, 61.0, 12, 160.0, SOFT, 9)
 	g.draw_line(Vector2(204.0, 18.0), Vector2(204.0, 62.0), _a(LINE, 0.95), 1.0, true)
 
-	if bool(g.boss_lab_active):
-		_text_fit(g.f_sans, "Boss 试招 · %s" % String(D.BOSSES[int(g.night_i)].big.name), 224.0, 30.0, 15, 204.0, CREAM, 11)
-		_solid(Rect2(224.0, 43.0, 188.0, 4.0), GOLD, 2)
-		_text(g.f_sans, "专属大招反复试看", 224.0, 66.0, 11, GOLD)
-	else:
-		var route_count: int = g.floor_map.size()
-		var room_title: String = "第 %d 场" % (int(g.room_i) + 1) if bool(g.room_active) or bool(g.pending_clear_reward) else String(f.rooms[int(g.room_i)])
-		_text_fit(g.f_sans, "%s  ·  已探索 %d / %d 间" % [room_title, g.room_visited.size(), route_count],
-			224.0, 30.0, 15, 204.0, CREAM, 11)
-		var route_frac: float = clampf(float(g.room_visited.size()) / maxf(float(route_count), 1.0), 0.0, 1.0)
-		_solid(Rect2(224.0, 43.0, 188.0, 4.0), Color("#2a2b3d"), 2)
-		if route_frac > 0.0:
-			_solid(Rect2(224.0, 43.0, 188.0 * route_frac, 4.0), f.accent, 2)
-		_text(g.f_sans, "彩筹 %d" % int(g.run_stats.get("coins", 0)), 224.0, 66.0, 11, GOLD)
+	var route_count: int = g.floor_map.size()
+	var room_title: String = "第 %d 场" % (int(g.room_i) + 1) if bool(g.room_active) or bool(g.pending_clear_reward) else String(f.rooms[int(g.room_i)])
+	_text_fit(g.f_sans, "%s  ·  已探索 %d / %d 间" % [room_title, g.room_visited.size(), route_count],
+		224.0, 30.0, 15, 204.0, CREAM, 11)
+	var route_frac: float = clampf(float(g.room_visited.size()) / maxf(float(route_count), 1.0), 0.0, 1.0)
+	_solid(Rect2(224.0, 43.0, 188.0, 4.0), Color("#2a2b3d"), 2)
+	if route_frac > 0.0:
+		_solid(Rect2(224.0, 43.0, 188.0 * route_frac, 4.0), f.accent, 2)
+	_text(g.f_sans, "彩筹 %d" % int(g.run_stats.get("coins", 0)), 224.0, 66.0, 11, GOLD)
 	g.draw_line(Vector2(442.0, 18.0), Vector2(442.0, 62.0), _a(LINE, 0.95), 1.0, true)
 
 	# 生命
@@ -265,13 +252,11 @@ func draw_hud() -> void:
 		if rank > 0:
 			_text_fit(g.f_sans, String(path_def.levels[rank - 1].name), sx + 26.0, 60.0, 11, 82.0, CREAM, 9)
 
-	if not bool(g.boss_lab_active):
-		draw_room_routes_graph()
-		draw_minimap_graph()
+	draw_room_routes_graph()
+	draw_minimap_graph()
 	draw_bottom_bar(c, p)
 	draw_boss_bar()
 	draw_trial_timer()
-	draw_boss_lab_bar()
 
 
 func draw_trial_timer() -> void:
@@ -1139,9 +1124,6 @@ func _wrapped(text: String, size: int, max_width: float) -> Array:
 
 
 func draw_title() -> void:
-	if bool(g.boss_lab_open):
-		_draw_boss_lab_select()
-		return
 	g.draw_rect(Rect2(0, 0, 1280, 720), INK)
 	_text_fit(g.f_display, "LAST ENCORE", 70.0, 104.0, 24, 680.0, GOLD)
 	_text_fit(g.f_display, "终场铃", 62.0, 250.0, 126, 680.0, CREAM, 24)
@@ -1176,58 +1158,14 @@ func draw_title() -> void:
 		_ghost_button(TITLE_NEW, "开始新游戏", GOLD, hot_n, 16)
 	var hot_s: bool = TITLE_SETTINGS.has_point(g._mouse()) or (keyboard and focus == 2)
 	_ghost_button(TITLE_SETTINGS, "设置", SOFT, hot_s, 15)
-	var hot_lab: bool = TITLE_BOSS_LAB.has_point(g._mouse()) or (keyboard and focus == 3)
-	_ghost_button(TITLE_BOSS_LAB, "Boss 试招", GOLD, hot_lab, 15)
-	var hot_q: bool = TITLE_QUIT.has_point(g._mouse()) or (keyboard and focus == 4)
+	var hot_q: bool = TITLE_QUIT.has_point(g._mouse()) or (keyboard and focus == 3)
 	_ghost_button(TITLE_QUIT, "退出游戏", MUTED, hot_q, 14)
-	_ghost_button(TITLE_DEV, "全解锁（开发）", GOLD, TITLE_DEV.has_point(g._mouse()) or (keyboard and focus == 5), 12)
+	_ghost_button(TITLE_DEV, "全解锁（开发）", GOLD, TITLE_DEV.has_point(g._mouse()) or (keyboard and focus == 4), 12)
 	if keyboard:
 		_ctr(g.f_sans, "↑ / ↓ 选择    Enter 确认", 640.0, 694.0, 12, _a(SOFT, 0.72))
 	if not String(g.lobby_msg).is_empty():
 		_text(g.f_sans, String(g.lobby_msg), 820.0, 652.0, 12, GOLD)
 	_right(g.f_mono, "v1.18  /  LAST ENCORE", 1216.0, 696.0, 10, _a(MUTED, 0.55))
-
-
-func boss_lab_card_rect(i: int) -> Rect2:
-	return Rect2(64.0 + float(i % 4) * 288.0, 202.0 + float(i / 4) * 184.0, 272.0, 162.0)
-
-
-func _draw_boss_lab_select() -> void:
-	g.draw_rect(Rect2(0, 0, 1280, 720), INK)
-	_text(g.f_display, "Boss 试招", 64.0, 82.0, 46, CREAM)
-	_text(g.f_sans, "选一场场主，直接看专属大招。每次重播都会从起势开始。", 64.0, 118.0, 15, SOFT)
-	_right(g.f_display, "阿拍 · 试招无敌", 1216.0, 76.0, 21, GOLD)
-	_right(g.f_sans, "固定角色 · 受击不掉血", 1216.0, 108.0, 13, MUTED)
-	_rule(64.0, 1216.0, 142.0, _a(LINE, 0.95))
-	for i in range(g.D.BOSSES.size()):
-		var rect: Rect2 = boss_lab_card_rect(i)
-		var boss: Dictionary = g.D.BOSSES[i].big
-		var accent: Color = g.D.FLOORS[i].accent2
-		var hot: bool = rect.has_point(g._mouse()) or int(g.boss_lab_focus) == i
-		_solid(rect, _a(accent, 0.12 if hot else 0.045), 8, _a(accent, 0.84 if hot else 0.34))
-		g.draw_rect(Rect2(rect.position, Vector2(5.0, rect.size.y)), _a(accent, 0.96 if hot else 0.58))
-		_text(g.f_sans, "专属大招 · %02d" % (i + 1), rect.position.x + 22.0, rect.position.y + 30.0, 12, accent)
-		if i < 4:
-			_right(g.f_sans, "已重做", rect.end.x - 18.0, rect.position.y + 30.0, 11, GOLD)
-		_text_fit(g.f_display, String(g.BOSS_ULTIMATE_NAMES[i]), rect.position.x + 22.0, rect.position.y + 68.0, 22, rect.size.x - 44.0, CREAM, 15)
-		_text_fit(g.f_display, String(boss.name), rect.position.x + 22.0, rect.position.y + 108.0, 26, rect.size.x - 44.0, accent, 18)
-		_text(g.f_sans, String(boss.title), rect.position.x + 22.0, rect.position.y + 138.0, 14, SOFT)
-	var back_hot: bool = BOSS_LAB_BACK.has_point(g._mouse())
-	_ghost_button(BOSS_LAB_BACK, "返回主页", SOFT, back_hot, 15)
-	_ctr(g.f_sans, "方向键选择  ·  Enter 开始  ·  1–7 直接进入  ·  Esc 返回", 640.0, 668.0, 13, MUTED)
-
-
-func draw_boss_lab_bar() -> void:
-	if not bool(g.boss_lab_active):
-		return
-	g.draw_rect(Rect2(520, 675, 760, 45), _a(INK, 0.985))
-	_rule(520.0, 1280.0, 674.5, _a(GOLD, 0.22))
-	_text(g.f_sans, "试招 · 阿拍  ·  无敌不掉血", 542.0, 699.0, 14, GOLD)
-	if int(g.boss_lab_index) in [2, 3]:
-		var stage_label: String = "T  切三阶段" if int(g.boss_lab_bell_stage) == 1 else "T  切二阶段"
-		_ghost_button(BOSS_LAB_STAGE, stage_label, GOLD, BOSS_LAB_STAGE.has_point(g._mouse()), 12)
-	_ghost_button(BOSS_LAB_REPLAY, "R  重播大招", GOLD, BOSS_LAB_REPLAY.has_point(g._mouse()), 13)
-	_ghost_button(BOSS_LAB_HOME, "Esc  选其他 Boss", SOFT, BOSS_LAB_HOME.has_point(g._mouse()), 12)
 
 
 func setting_slider_rect(i: int) -> Rect2:

@@ -82,6 +82,17 @@ var split_choir_root: Node3D
 var split_choir_views: Array = []
 var split_choir_stage := -1
 var split_choir_laser: Dictionary = {}
+## Thousand-face queen: persistent moving masks and giant thrown masks.
+var queen_stage_root: Node3D
+var queen_mask_views: Array = []
+var queen_giant_views: Array = []
+var queen_mask_signature := ""
+## Paper Moon Queen: layered 3D paper cocoon, teleport feathers and spinning slips.
+var moon_paper_root: Node3D
+var moon_cocoon_views: Array = []
+var moon_cocoon_signature := ""
+var moon_blink_views: Array = []
+var moon_spin_views: Array = []
 ## Drowned diva wave walls, spiral vortex, coral anchors and burst are real
 ## World-space meshes, animated from boss_ultimate rather than screen overlays.
 var diva_ultimate_root: Node3D
@@ -96,6 +107,11 @@ var temple_crack_views: Dictionary = {}
 var temple_debris: Array = []
 var temple_dust: Array = []
 var temple_fx_clock := 0.0
+## Furnace Sovereign: ember-laser tile cursor and central molten-ball rite.
+var forge_ember_root: Node3D
+var forge_ember_signature := ""
+var forge_ember_laser: Dictionary = {}
+var forge_ember_balls: Array = []
 
 
 func _ready() -> void:
@@ -124,6 +140,12 @@ func _ready() -> void:
 	split_choir_root = Node3D.new()
 	split_choir_root.name = "SplitChoir3D"
 	add_child(split_choir_root)
+	queen_stage_root = Node3D.new()
+	queen_stage_root.name = "ThousandFaceQueenStage3D"
+	add_child(queen_stage_root)
+	moon_paper_root = Node3D.new()
+	moon_paper_root.name = "PaperMoonQueen3D"
+	add_child(moon_paper_root)
 	diva_ultimate_root = Node3D.new()
 	diva_ultimate_root.name = "DivaCurrent3D"
 	diva_ultimate_root.visible = false
@@ -131,6 +153,9 @@ func _ready() -> void:
 	temple_bell_root = Node3D.new()
 	temple_bell_root.name = "TempleBell3D"
 	add_child(temple_bell_root)
+	forge_ember_root = Node3D.new()
+	forge_ember_root.name = "ForgeEmbers3D"
+	add_child(forge_ember_root)
 	_rebuild_stage(0)
 
 
@@ -304,7 +329,7 @@ func _build_stage_hazards() -> void:
 		hazard_spikes.append(_build_stage_spike(game.room_spikes[hazard_room][i], i))
 	for i in range(game.room_lava.get(hazard_room, []).size()):
 		hazard_lava.append(_build_stage_lava(game.room_lava[hazard_room][i], i))
-	if hazard_room == 0 and not bool(game.boss_lab_active):
+	if hazard_room == 0:
 		_build_rest_corner(accent)
 	elif String(game.room_loot.get(hazard_room, "none")) in ["event", "event_used"]:
 		_build_dressing_mirror()
@@ -788,7 +813,7 @@ func _sync_split_choir_laser(st: Dictionary, data: Dictionary) -> void:
 	var t: float = float(st.elapsed)
 	var center: Vector2 = data.center
 	var base: Vector3 = w3(center, 0.54)
-	var show_any: bool = stage == 3 and t >= float(data.converge_start)
+	var show_any: bool = stage == 3 and t >= float(data.get("converge_start", 999.0))
 	if not show_any:
 		for key in ["aim_line", "beam_outer", "beam_mid", "beam_core", "core", "core_glow", "halo", "light"]:
 			var obj = view[key]
@@ -876,12 +901,14 @@ func _sync_split_choir_laser(st: Dictionary, data: Dictionary) -> void:
 func _sync_split_choir_3d() -> void:
 	if not is_instance_valid(split_choir_root):
 		return
-	var active: bool = not game.boss_ultimate.is_empty() and String(game.boss_ultimate.get("kind", "")) == "four_choirs"
+	var ultimate_active: bool = not game.boss_ultimate.is_empty() and String(game.boss_ultimate.get("kind", "")) == "four_choirs"
+	var persistent_active: bool = not ultimate_active and not game.choir_persistent.is_empty()
+	var active: bool = ultimate_active or persistent_active
 	if not active:
 		split_choir_root.visible = false
 		return
-	var st: Dictionary = game.boss_ultimate
-	var data: Dictionary = st.data
+	var st: Dictionary = game.boss_ultimate if ultimate_active else {"elapsed": 0.0, "intro": 0.01}
+	var data: Dictionary = st.data if ultimate_active else game.choir_persistent
 	var stage: int = int(data.get("stage", 2))
 	var forms: Array = data.get("forms", [])
 	if forms.is_empty():
@@ -890,7 +917,7 @@ func _sync_split_choir_3d() -> void:
 	split_choir_root.visible = true
 	if stage != split_choir_stage or split_choir_views.size() != forms.size():
 		_rebuild_split_choir_forms(stage, forms)
-	var t: float = float(st.elapsed)
+	var t: float = float(st.elapsed) if ultimate_active else float(game.anim_time)
 	var intro: float = float(st.intro)
 	var wake_u: float = smoothstep(0.0, 1.0, clampf(t / maxf(intro * 0.78, 0.01), 0.0, 1.0))
 	var flashes: Dictionary = data.get("form_flash", {})
@@ -908,10 +935,13 @@ func _sync_split_choir_3d() -> void:
 		if aim.length_squared() < 1.0:
 			aim = Vector2.UP
 		aim = aim.normalized()
-		var next_t: float = float(game._choir_next_fire_time(data, fi, t))
-		var wind_left: float = next_t - t
-		var winding: bool = t >= intro and wind_left >= 0.0 and wind_left <= 0.28
-		var wind: float = clampf(1.0 - wind_left / 0.28, 0.0, 1.0) if winding else 0.0
+		var winding: bool = false
+		var wind: float = 0.0
+		if ultimate_active:
+			var next_t: float = float(game._choir_next_fire_time(data, fi, t))
+			var wind_left: float = next_t - t
+			winding = t >= intro and wind_left >= 0.0 and wind_left <= 0.28
+			wind = clampf(1.0 - wind_left / 0.28, 0.0, 1.0) if winding else 0.0
 		var flash: float = clampf(float(flashes.get(fi, 0.0)) / 0.24, 0.0, 1.0)
 		var bob: float = sin(sim * (3.3 + 0.17 * float(fi)) + float(fi) * 1.4) * 0.035
 		root.visible = true
@@ -937,7 +967,111 @@ func _sync_split_choir_3d() -> void:
 		color_mat.emission_energy_multiplier = 0.34 + 0.45 * wind + 1.65 * flash
 		halo_mat.emission_energy_multiplier = 0.95 + 0.75 * wind + 3.2 * flash + 0.25 * (0.5 + 0.5 * sin(sim * 5.0 + float(fi)))
 		robe_mat.emission_energy_multiplier = 0.05 + 0.16 * wind + 0.30 * flash
-	_sync_split_choir_laser(st, data)
+	if ultimate_active:
+		_sync_split_choir_laser(st, data)
+	else:
+		# Hide any beam/aim/core left from the previous attack phrase while the
+		# permanent smaller voices keep breathing and orbiting.
+		_sync_split_choir_laser({"elapsed": 0.0}, data)
+
+
+func _build_queen_mask_art(color: Color, true_mask: bool, giant: bool = false) -> Node3D:
+	var root := Node3D.new()
+	root.name = "GiantQueenMask" if giant else ("TrueQueenMask" if true_mask else "FalseQueenMask")
+	var porcelain := _m(Color("#f6e6d2"), 0.24, 0.12, 0.08)
+	var cheek := _m(color.lerp(Color("#f4d4d8"), 0.52), 0.28, 0.18, 0.24)
+	var gold := _m(Color("#f0c36f"), 0.25, 0.72, 0.32)
+	var dark_gold := _m(Color("#9f6a3f"), 0.32, 0.62, 0.12)
+	var ink := _m(Color("#281722"), 0.34, 0.04, 0.0)
+	var ivory := _m(Color("#fff8e8"), 0.22, 0.12, 0.34 if true_mask else 0.12)
+	var horn_tip := _m(color.lightened(0.24), 0.24, 0.28, 0.34)
+	# A sculpted full-face mask with real volume, separate rim, eyes, cheeks,
+	# crown horns and feather fan. It stays readable from the three-quarter camera.
+	_mi(root, _sph(1.0, 28), porcelain, Vector3(0.0, 1.36, 0.0), Vector3.ZERO, Vector3(0.56, 0.70, 0.19))
+	_mi(root, _tor(0.50, 0.60, 34), gold, Vector3(0.0, 1.36, 0.035), Vector3(PI * 0.5, 0.0, 0.0), Vector3(0.94, 0.96, 0.40))
+	for side in [-1.0, 1.0]:
+		_mi(root, _sph(1.0, 18), ink, Vector3(side * 0.185, 1.43, 0.172), Vector3(0.0, 0.0, side * -0.16), Vector3(0.135, 0.058, 0.032))
+		_mi(root, _sph(1.0, 14), gold, Vector3(side * 0.188, 1.445, 0.196), Vector3.ZERO, Vector3(0.038, 0.018, 0.016))
+		_mi(root, _box(Vector3(0.22, 0.028, 0.035)), dark_gold, Vector3(side * 0.185, 1.52, 0.168), Vector3(0.0, 0.0, side * -0.24))
+		_mi(root, _sph(1.0, 18), cheek, Vector3(side * 0.34, 1.25, 0.128), Vector3.ZERO, Vector3(0.115, 0.060, 0.035))
+		_mi(root, _tor(0.085, 0.115, 20), gold, Vector3(side * 0.34, 1.205, 0.15), Vector3(PI * 0.5, 0.0, 0.0), Vector3(1.0, 0.65, 0.40))
+		_rod(root, Vector3(side * 0.30, 1.82, -0.02), Vector3(side * 0.56, 2.18, -0.07), 0.045, gold)
+		_mi(root, _sph(0.075, 14), horn_tip, Vector3(side * 0.58, 2.20, -0.08))
+	_mi(root, _sph(1.0, 20), ink, Vector3(0.0, 1.285, 0.186), Vector3.ZERO, Vector3(0.060, 0.035, 0.022))
+	_mi(root, _box(Vector3(0.19, 0.024, 0.028)), _m(Color("#ae3650"), 0.30, 0.12), Vector3(0.0, 1.118, 0.165))
+	for feather_i in range(5):
+		var fa: float = (float(feather_i) - 2.0) * 0.25
+		var fp := Vector3(sin(fa) * 0.48, 1.98 + cos(fa) * 0.16, -0.11 - absf(fa) * 0.08)
+		_mi(root, _sph(1.0, 16), ivory if true_mask or giant else cheek, fp, Vector3(0.0, 0.0, -fa), Vector3(0.105, 0.32, 0.045))
+	return root
+
+
+func _clear_queen_stage_views() -> void:
+	for view in queen_mask_views:
+		if is_instance_valid(view):
+			(view as Node3D).queue_free()
+	queen_mask_views.clear()
+	for view in queen_giant_views:
+		if is_instance_valid(view):
+			(view as Node3D).queue_free()
+	queen_giant_views.clear()
+
+
+func _sync_queen_stage_3d() -> void:
+	if not is_instance_valid(queen_stage_root):
+		return
+	var state: Dictionary = game.queen_stage_state
+	var mode: String = String(state.get("mode", "")) if not state.is_empty() else ""
+	if mode not in ["masks", "stage3"]:
+		queen_stage_root.visible = false
+		if queen_mask_signature != "":
+			queen_mask_signature = ""
+			_clear_queen_stage_views()
+		return
+	queen_stage_root.visible = true
+	var signature := "%d:%s" % [int(state.get("uid", -1)), mode]
+	if signature != queen_mask_signature:
+		queen_mask_signature = signature
+		_clear_queen_stage_views()
+	var sim: float = float(game.anim_time)
+	if mode == "masks":
+		var masks: Array = state.get("masks", [])
+		if queen_mask_views.size() != masks.size():
+			for mask in masks:
+				var root := _build_queen_mask_art(mask.color, bool(mask.is_true))
+				queen_stage_root.add_child(root)
+				queen_mask_views.append(root)
+		for i in range(mini(masks.size(), queen_mask_views.size())):
+			var mask2: Dictionary = masks[i]
+			var mask_root: Node3D = queen_mask_views[i]
+			mask_root.visible = bool(mask2.get("alive", false))
+			if not mask_root.visible:
+				continue
+			var bob: float = sin(sim * 3.4 + float(i) * 1.3) * 0.06
+			mask_root.position = w3(mask2.pos, 0.02 + bob)
+			mask_root.rotation.y = PI * 0.5 - float(mask2.angle)
+			var pulse: float = 1.0 + 0.035 * sin(sim * 5.2 + float(i)) + 0.09 * clampf(float(mask2.get("flash", 0.0)) / 0.24, 0.0, 1.0)
+			mask_root.scale = Vector3.ONE * (0.72 + (0.05 if bool(mask2.is_true) else 0.0)) * pulse
+		for giant in queen_giant_views:
+			(giant as Node3D).visible = false
+	else:
+		for view in queen_mask_views:
+			(view as Node3D).visible = false
+		var giants: Array = state.get("giant_masks", [])
+		while queen_giant_views.size() < giants.size():
+			var gro: Node3D = _build_queen_mask_art(Color("#ff6f9b"), true, true)
+			queen_stage_root.add_child(gro)
+			queen_giant_views.append(gro)
+		for i in range(queen_giant_views.size()):
+			var gview: Node3D = queen_giant_views[i]
+			if i >= giants.size():
+				gview.visible = false
+				continue
+			var giant2: Dictionary = giants[i]
+			gview.visible = true
+			gview.position = w3(giant2.pos, 0.42 + 0.10 * sin(float(giant2.age) * 11.0))
+			gview.rotation.y = PI * 0.5 - float(giant2.get("angle", 0.0)) - float(giant2.age) * 1.8
+			gview.scale = Vector3.ONE * (1.44 + 0.06 * sin(float(giant2.age) * 14.0))
 
 
 func _animate_stage_hazards() -> void:
@@ -974,6 +1108,233 @@ func _animate_stage_hazards() -> void:
 		gm.albedo_color = gc
 		gm.emission = gc
 		gm.emission_energy_multiplier = energy
+# ---------- Furnace Sovereign: 3D ember laser and molten-ball rite ----------
+func _forge_ember_mat(c: Color, alpha: float, emit: float) -> StandardMaterial3D:
+	var m := _m(Color(c.r, c.g, c.b, alpha), 0.26, 0.18, emit)
+	if alpha < 0.999:
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.albedo_color = Color(c.r, c.g, c.b, alpha)
+		m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return m
+
+
+func _clear_forge_embers() -> void:
+	if is_instance_valid(forge_ember_root):
+		for child in forge_ember_root.get_children():
+			forge_ember_root.remove_child(child)
+			child.queue_free()
+	forge_ember_laser.clear()
+	forge_ember_balls.clear()
+
+
+func _place_forge_beam(mesh: MeshInstance3D, origin: Vector3, target: Vector3, radius: float) -> void:
+	var delta: Vector3 = target - origin
+	var length: float = maxf(delta.length(), 0.001)
+	var dir3: Vector3 = delta / length
+	mesh.quaternion = Quaternion(Vector3.UP, dir3)
+	mesh.position = origin + delta * 0.5
+	mesh.scale = Vector3(radius, length, radius)
+
+
+func _build_forge_ember_laser(data: Dictionary) -> void:
+	var root := Node3D.new()
+	root.name = "ForgeEmberLaser"
+	forge_ember_root.add_child(root)
+	var outer_mat := _forge_ember_mat(Color("#ff3418"), 0.28, 2.0)
+	var mid_mat := _forge_ember_mat(Color("#ff7b24"), 0.72, 2.6)
+	var core_mat := _forge_ember_mat(Color("#fff0a8"), 0.96, 3.2)
+	var outer := _mi(root, _cyl(1.0, 1.0, 1.0, 16), outer_mat)
+	var mid := _mi(root, _cyl(1.0, 1.0, 1.0, 16), mid_mat)
+	var core := _mi(root, _cyl(1.0, 1.0, 1.0, 16), core_mat)
+	for n in [outer, mid, core]:
+		(n as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var target_mat := _forge_ember_mat(Color("#ff6a24"), 0.24, 1.4)
+	var tile_w: float = float(data.get("tile_world", 2.65))
+	var tile_plane := _mi(root, _box(Vector3(tile_w, 0.035, tile_w)), target_mat, Vector3.ZERO)
+	tile_plane.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var ring_mat := _forge_ember_mat(Color("#ffd26a"), 0.78, 2.2)
+	var tile_ring := _mi(root, _tor(tile_w * 0.46, tile_w * 0.54, 28), ring_mat, Vector3.ZERO)
+	tile_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	forge_ember_laser = {
+		"root": root, "outer": outer, "mid": mid, "core": core,
+		"outer_mat": outer_mat, "mid_mat": mid_mat, "core_mat": core_mat,
+		"tile_plane": tile_plane, "tile_ring": tile_ring,
+		"target_mat": target_mat, "ring_mat": ring_mat,
+	}
+
+
+func _build_forge_ember_ball(index: int, radius_px: float) -> Dictionary:
+	var root := Node3D.new()
+	root.name = "MoltenBall%d" % (index + 1)
+	forge_ember_root.add_child(root)
+	var r_world: float = radius_px * SCALE
+	var glow_mat := _forge_ember_mat(Color("#ff4c1c"), 0.22, 1.10)
+	var body_mat := _forge_ember_mat(Color("#f06b22"), 0.95, 1.45)
+	var core_mat := _forge_ember_mat(Color("#ffe08a"), 0.96, 2.20)
+	var glow := _mi(root, _sph(1.0, 16), glow_mat, Vector3.ZERO)
+	var body := _mi(root, _sph(1.0, 18), body_mat, Vector3.ZERO)
+	var core := _mi(root, _sph(1.0, 14), core_mat, Vector3.ZERO)
+	for n in [glow, body, core]:
+		(n as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	glow.scale = Vector3.ONE * r_world * 1.45
+	body.scale = Vector3.ONE * r_world
+	core.scale = Vector3.ONE * r_world * 0.44
+	var ember_mat := _forge_ember_mat(Color("#ffd36c"), 0.86, 2.6)
+	var embers: Array = []
+	for ei in range(5):
+		var ember := _mi(root, _sph(1.0, 10), ember_mat, Vector3.ZERO)
+		ember.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		ember.scale = Vector3.ONE * r_world * (0.13 + 0.025 * float(ei % 2))
+		embers.append(ember)
+	var warn_mat := _forge_ember_mat(Color("#ff5324"), 0.24, 1.45)
+	var warning := _mi(forge_ember_root, _tor(r_world * 0.90, r_world, 36), warn_mat, Vector3.ZERO)
+	warning.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var fill_mat := _forge_ember_mat(Color("#ff7a30"), 0.10, 1.1)
+	var warning_fill := _mi(forge_ember_root, _cyl(r_world, r_world, 0.035, 30), fill_mat, Vector3.ZERO)
+	warning_fill.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var impact_mat := _forge_ember_mat(Color("#ffb64f"), 0.72, 2.4)
+	var impact_ring := _mi(forge_ember_root, _tor(r_world * 0.82, r_world, 32), impact_mat, Vector3.ZERO)
+	impact_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	impact_ring.visible = false
+	return {
+		"root": root, "glow_mat": glow_mat, "body_mat": body_mat, "core_mat": core_mat,
+		"embers": embers, "warning": warning, "warning_fill": warning_fill,
+		"warning_mat": warn_mat, "fill_mat": fill_mat, "impact_ring": impact_ring,
+		"impact_mat": impact_mat, "radius_world": r_world,
+	}
+
+
+func _sync_forge_ember_laser(st: Dictionary, data: Dictionary) -> void:
+	if forge_ember_laser.is_empty():
+		_build_forge_ember_laser(data)
+	var view: Dictionary = forge_ember_laser
+	var t: float = float(st.elapsed)
+	var beam_on: bool = bool(data.get("beam_on", false))
+	var flash: float = float(data.get("zap_flash", 0.0))
+	var pulse: float = 0.5 + 0.5 * sin(t * 26.0)
+	var boss: Dictionary = {}
+	for e in game.enemies:
+		if int(e.uid) == int(st.uid):
+			boss = e
+			break
+	var from_pos: Vector3 = w3(boss.pos, 1.05) if not boss.is_empty() else Vector3.ZERO
+	var tile_valid: bool = bool(data.get("target_valid", false))
+	var tile: Rect2 = data.get("target_tile", Rect2())
+	var endpoint: Vector2 = tile.get_center() if tile_valid else Vector2(data.get("target", boss.pos))
+	var target3: Vector3 = w3(endpoint, 0.10)
+	for key in ["outer", "mid", "core"]:
+		(view[key] as MeshInstance3D).visible = beam_on
+	if beam_on:
+		_place_forge_beam(view.outer, from_pos, target3, 0.20 + 0.08 * flash + 0.025 * pulse)
+		_place_forge_beam(view.mid, from_pos, target3, 0.105 + 0.055 * flash)
+		_place_forge_beam(view.core, from_pos, target3, 0.042 + 0.022 * flash)
+		(view.outer_mat as StandardMaterial3D).albedo_color.a = 0.24 + 0.13 * pulse + 0.20 * flash
+		(view.mid_mat as StandardMaterial3D).albedo_color.a = 0.62 + 0.16 * pulse + 0.18 * flash
+		(view.core_mat as StandardMaterial3D).albedo_color.a = 0.88 + 0.10 * flash
+	var tile_plane: MeshInstance3D = view.tile_plane
+	var tile_ring: MeshInstance3D = view.tile_ring
+	tile_plane.visible = beam_on and tile_valid
+	tile_ring.visible = beam_on and tile_valid
+	if beam_on and tile_valid:
+		tile_plane.position = w3(tile.get_center(), 0.060)
+		tile_ring.position = w3(tile.get_center(), 0.075)
+		var ws: Vector3 = w3(tile.end, 0.0) - w3(tile.position, 0.0)
+		tile_plane.scale = Vector3(ws.x * 0.94, 1.0, ws.z * 0.94)
+		tile_ring.scale = Vector3(ws.x / 3.1, 1.0 + 0.18 * flash, ws.z / 3.1)
+		(view.target_mat as StandardMaterial3D).albedo_color.a = 0.20 + 0.28 * flash + 0.07 * pulse
+		(view.target_mat as StandardMaterial3D).emission_energy_multiplier = 1.2 + 2.1 * flash
+		(view.ring_mat as StandardMaterial3D).albedo_color.a = 0.62 + 0.30 * flash
+
+
+func _sync_forge_lava_rain(st: Dictionary, data: Dictionary) -> void:
+	var t: float = float(st.elapsed)
+	var balls: Array = data.get("balls", [])
+	while forge_ember_balls.size() < balls.size():
+		var seed_ball: Dictionary = balls[forge_ember_balls.size()]
+		forge_ember_balls.append(_build_forge_ember_ball(forge_ember_balls.size(), float(seed_ball.radius)))
+	for i in range(forge_ember_balls.size()):
+		var view: Dictionary = forge_ember_balls[i]
+		if i >= balls.size():
+			(view.root as Node3D).visible = false
+			(view.warning as MeshInstance3D).visible = false
+			(view.warning_fill as MeshInstance3D).visible = false
+			(view.impact_ring as MeshInstance3D).visible = false
+			continue
+		var ball: Dictionary = balls[i]
+		var launch_t: float = float(ball.launch_t)
+		var impact_t: float = float(ball.impact_t)
+		var flight: float = maxf(float(ball.flight_time), 0.01)
+		var radius_world: float = float(view.radius_world)
+		var landing3: Vector3 = w3(ball.to, 0.075)
+		var show_warning: bool = t >= launch_t and t < impact_t
+		(view.warning as MeshInstance3D).visible = show_warning
+		(view.warning_fill as MeshInstance3D).visible = show_warning
+		if show_warning:
+			var fu: float = clampf((t - launch_t) / flight, 0.0, 1.0)
+			var ws: float = lerpf(1.22, 1.0, fu)
+			(view.warning as MeshInstance3D).position = landing3
+			(view.warning as MeshInstance3D).scale = Vector3(ws, 1.0, ws)
+			(view.warning_fill as MeshInstance3D).position = landing3
+			(view.warning_fill as MeshInstance3D).scale = Vector3(ws, 1.0, ws)
+			(view.warning_mat as StandardMaterial3D).albedo_color.a = 0.20 + 0.42 * fu
+			(view.warning_mat as StandardMaterial3D).emission_energy_multiplier = 1.2 + 1.6 * fu
+			(view.fill_mat as StandardMaterial3D).albedo_color.a = 0.07 + 0.20 * fu
+		var flying: bool = t >= launch_t and t < impact_t
+		(view.root as Node3D).visible = flying
+		if flying:
+			var u: float = clampf((t - launch_t) / flight, 0.0, 1.0)
+			var plane2: Vector2 = (ball.from as Vector2).lerp(ball.to, u)
+			var arc_px: float = sin(u * PI) * float(ball.arc_height)
+			var base_h: float = lerpf(0.92, 0.12, u)
+			var pos3: Vector3 = w3(plane2, base_h + arc_px * SCALE)
+			(view.root as Node3D).position = pos3
+			(view.root as Node3D).rotation = Vector3(u * 3.2, u * 6.4 + float(i), u * 2.1)
+			var spawn_pulse: float = 1.0 + 0.16 * sin(clampf(u / 0.18, 0.0, 1.0) * PI)
+			(view.glow_mat as StandardMaterial3D).albedo_color.a = 0.20 + 0.10 * sin(t * 18.0)
+			for ei in range((view.embers as Array).size()):
+				var ember: MeshInstance3D = view.embers[ei]
+				var ea: float = t * (5.0 + float(ei) * 0.4) + float(ei) * 1.27
+				ember.position = Vector3(cos(ea) * radius_world * 1.25, sin(ea * 1.7) * radius_world * 0.62, sin(ea) * radius_world * 1.25) * spawn_pulse
+		var after: float = t - impact_t
+		var show_impact: bool = after >= 0.0 and after <= 0.52
+		(view.impact_ring as MeshInstance3D).visible = show_impact
+		if show_impact:
+			var iu: float = clampf(after / 0.52, 0.0, 1.0)
+			(view.impact_ring as MeshInstance3D).position = landing3
+			var iscale: float = lerpf(0.72, 2.3, smoothstep(0.0, 1.0, iu))
+			(view.impact_ring as MeshInstance3D).scale = Vector3(iscale, 1.0, iscale)
+			(view.impact_mat as StandardMaterial3D).albedo_color.a = 0.72 * (1.0 - iu)
+
+
+func _sync_forge_ember_3d() -> void:
+	if not is_instance_valid(forge_ember_root):
+		return
+	var active: bool = not game.boss_ultimate.is_empty() and String(game.boss_ultimate.get("kind", "")) == "molten_pour"
+	if not active:
+		forge_ember_root.visible = false
+		if forge_ember_signature != "":
+			forge_ember_signature = ""
+			_clear_forge_embers()
+		return
+	var st: Dictionary = game.boss_ultimate
+	var data: Dictionary = st.data
+	var mode: String = String(data.get("mode", "ember_laser"))
+	var signature: String = "%d:%s" % [int(st.get("uid", -1)), mode]
+	if signature != forge_ember_signature:
+		forge_ember_signature = signature
+		_clear_forge_embers()
+		forge_ember_root.visible = true
+		if mode == "ember_laser":
+			var rect: Rect2 = game._room_rect(game.room_i)
+			data["tile_world"] = rect.size.x / 7.0 * SCALE
+			_build_forge_ember_laser(data)
+	forge_ember_root.visible = true
+	if mode == "lava_rain":
+		_sync_forge_lava_rain(st, data)
+	else:
+		_sync_forge_ember_laser(st, data)
+
+
 # ---------- world, camera, stage ----------
 func _build_environment() -> void:
 	var we := WorldEnvironment.new()
@@ -2216,6 +2577,26 @@ func _populate_huike(r: Node3D) -> void:
 			Vector3(0.158 + float(j) * 0.031, 1.157 - float(j) * 0.056, 0.236 - float(j) * 0.011), 0.007, gold)
 
 
+func _pop_queen_mask_familiar(r: Node3D, col: Color) -> void:
+	var porcelain := _m(Color("#ffe9e5"), 0.24, 0.10, 0.18)
+	var rose := _m(col, 0.30, 0.18, 0.32)
+	var rose_hi := _m(col.lightened(0.25), 0.28, 0.20, 0.40)
+	var gold := _m(Color("#f2c56f"), 0.24, 0.68, 0.34)
+	var ink := _m(Color("#351723"), 0.34, 0.03, 0.0)
+	var ivory := _m(Color("#fff7e5"), 0.24, 0.14, 0.26)
+	_mi(r, _sph(1.0, 22), porcelain, Vector3(0.0, 1.20, 0.0), Vector3.ZERO, Vector3(0.38, 0.46, 0.16))
+	_mi(r, _tor(0.34, 0.42, 26), gold, Vector3(0.0, 1.20, 0.035), Vector3(PI * 0.5, 0.0, 0.0), Vector3(0.94, 1.05, 0.42))
+	for side in [-1.0, 1.0]:
+		_mi(r, _sph(1.0, 14), ink, Vector3(side * 0.128, 1.25, 0.145), Vector3(0.0, 0.0, side * -0.18), Vector3(0.088, 0.038, 0.025))
+		_mi(r, _sph(0.036, 12), rose, Vector3(side * 0.225, 1.12, 0.115), Vector3.ZERO, Vector3(1.0, 0.65, 0.34))
+		_rod(r, Vector3(side * 0.22, 1.53, -0.02), Vector3(side * 0.39, 1.77, -0.06), 0.032, gold)
+		_mi(r, _sph(0.052, 12), rose_hi, Vector3(side * 0.40, 1.79, -0.07))
+	_mi(r, _box(Vector3(0.12, 0.018, 0.022)), _m(Color("#a62e55"), 0.34, 0.12), Vector3(0.0, 1.04, 0.14))
+	for i in range(3):
+		var a: float = (float(i) - 1.0) * 0.34
+		_mi(r, _sph(1.0, 12), ivory, Vector3(sin(a) * 0.34, 1.66 + cos(a) * 0.10, -0.10), Vector3(0.0, 0.0, -a), Vector3(0.075, 0.23, 0.036))
+
+
 # ---------- the supporting cast (unit radius; root is scaled to each enemy) ----------
 func _build_enemy(e: Dictionary) -> Node3D:
 	var root := Node3D.new()
@@ -2256,6 +2637,8 @@ func _build_enemy(e: Dictionary) -> Node3D:
 		# Old nights now also carry species, so dispatch cosmetics on species
 		# first and use the behavior template only as a backwards-compatible fallback.
 		match String(e.get("species", e.kind)):
+			"queen_mask_familiar":
+				_pop_queen_mask_familiar(r, col)
 			"slag_runner":
 				FORGE_ART.pop_slag_runner(self, r, col)
 			"rivet_sentry":
@@ -2757,8 +3140,11 @@ func _process(_delta: float) -> void:
 	_animate_stage_hazards()
 	_sync_ultimate_lava()
 	_sync_split_choir_3d()
+	_sync_queen_stage_3d()
+	_sync_moon_paper_3d()
 	_sync_diva_current_3d()
 	_sync_temple_bell_3d()
+	_sync_forge_ember_3d()
 	_sync_night_dressing()
 	# One unbroken tabletop: rooms and their real connecting corridors are all
 	# fixed in the same world. No backdrop is attached to the camera.
@@ -3315,7 +3701,13 @@ func _sync_enemies() -> void:
 			elif String(e.pattern) == "choir":
 				rig.rotation.y = sin(sim * 1.3) * 0.24
 			elif String(e.pattern) == "curtain":
-				pulse *= 1.0 + 0.03 * sin(sim * 3.4)
+				if String(e.get("model", "")) == "paper_moon_sovereign" and bool(e.get("paper_spinning", false)):
+					rig.rotation.y = sim * 18.0
+					pulse *= 1.055
+				elif bool(e.get("paper_cocoon_active", false)):
+					pulse *= 1.0 + 0.02 * sin(sim * 5.2)
+				else:
+					pulse *= 1.0 + 0.03 * sin(sim * 3.4)
 			elif String(e.pattern) == "finale":
 				rig.rotation.y = sin(sim * 0.9) * 0.12
 			elif String(e.pattern) in ["forge_mini", "forge_boss"]:
@@ -6069,21 +6461,27 @@ func _sync_diva_waves(st: Dictionary) -> void:
 		var segments: Array = view.segments
 		var water_mat: StandardMaterial3D = view.water_mat
 		var foam_mat: StandardMaterial3D = view.foam_mat
-		var pre: bool = t < float(wv.launch_t)
+		var origin2: Vector2 = wv.origin
+		var wave_ang: float = float(wv.angle)
+		var wave_dir: Vector2 = Vector2.from_angle(wave_ang)
+		var wave_side: Vector2 = Vector2(-wave_dir.y, wave_dir.x)
+		# Waves have no pre-launch warning pose: the first visible frame is the
+		# real moving wave wall on its launch beat.
+		var pre: bool = false
 		if pre:
 			var warn_u: float = clampf((t - float(wv.spawn_t)) / maxf(float(wv.launch_t) - float(wv.spawn_t), 0.01), 0.0, 1.0)
-			water_mat.albedo_color.a = 0.20 + 0.26 * warn_u
-			water_mat.emission_energy_multiplier = 0.54 + 0.38 * warn_u
-			foam_mat.albedo_color.a = 0.24 + 0.30 * warn_u
+			water_mat.albedo_color.a = 0.15 + 0.21 * warn_u
+			water_mat.emission_energy_multiplier = 0.46 + 0.30 * warn_u
+			foam_mat.albedo_color.a = 0.18 + 0.30 * warn_u
 			for j in range(segments.size()):
 				var seg: Node3D = segments[j]
 				var u: float = float(j) / float(segments.size() - 1)
-				var ang: float = float(wv.angle) + lerpf(-float(wv.half_angle), float(wv.half_angle), u)
-				var rad: float = lerpf(92.0, 218.0, smoothstep(0.0, 1.0, warn_u))
+				var along_warn: float = lerpf(72.0, float(wv.radius_max), u)
+				var ripple_pos: Vector2 = origin2 + wave_dir * along_warn
 				var ripple: float = 0.5 + 0.5 * sin(float(j) * 0.9 + float(game.anim_time) * 8.0)
-				seg.rotation.y = -ang
-				seg.position = Vector3(cos(ang) * rad * SCALE, 0.035 + 0.025 * ripple, sin(ang) * rad * SCALE)
-				seg.scale = Vector3(0.070, 0.028 + 0.022 * ripple, 0.165 * SCALE * 62.5 * 0.9)
+				seg.rotation.y = PI * 0.5 - wave_ang
+				seg.position = w3(ripple_pos, 0.052 + 0.018 * ripple)
+				seg.scale = Vector3(float(wv.half_width) * SCALE * (0.72 + 0.16 * warn_u), 0.018 + 0.014 * ripple * warn_u, float(wv.radius_max) * SCALE / float(segments.size()) * 0.72)
 		else:
 			var flight_u: float = clampf((t - float(wv.launch_t)) / maxf(float(wv.vanish_t) - float(wv.launch_t), 0.01), 0.0, 1.0)
 			var front: float = float(wv.get("front", wv.radius))
@@ -6091,17 +6489,19 @@ func _sync_diva_waves(st: Dictionary) -> void:
 			water_mat.albedo_color.a = 0.93 * (1.0 - 0.2 * flight_u)
 			water_mat.emission_energy_multiplier = 0.78 + 0.32 * envelope
 			foam_mat.albedo_color.a = 0.88
-			var arc_len: float = 2.0 * float(wv.half_angle) * maxf(front, 80.0) * SCALE
-			var half_tangent: float = maxf(0.075, arc_len / float(segments.size()) * 0.94)
+			var half_width: float = float(wv.half_width)
+			var half_len: float = maxf(0.075, half_width * 2.0 * SCALE / float(segments.size()) * 1.05)
+			var bow: float = 42.0 * (0.35 + 0.65 * envelope)
 			for j in range(segments.size()):
 				var seg2: Node3D = segments[j]
 				var u2: float = float(j) / float(segments.size() - 1)
-				var ang2: float = float(wv.angle) + lerpf(-float(wv.half_angle), float(wv.half_angle), u2)
 				var crest_ripple: float = 0.5 + 0.5 * sin(float(j) * 1.27 + t * 11.0)
 				var rise: float = envelope * (0.72 + 0.28 * crest_ripple)
-				seg2.rotation.y = -ang2
-				seg2.position = Vector3(cos(ang2) * front * SCALE, 0.055 + 0.28 * rise, sin(ang2) * front * SCALE)
-				seg2.scale = Vector3(0.125 + 0.055 * rise, 0.16 + 0.38 * rise, half_tangent)
+				var lateral_u: float = u2 * 2.0 - 1.0
+				var strip_pos: Vector2 = origin2 + wave_dir * (front - bow * lateral_u * lateral_u) + wave_side * lateral_u * half_width
+				seg2.rotation.y = -wave_ang
+				seg2.position = w3(strip_pos, 0.72 + 0.42 * rise)
+				seg2.scale = Vector3(float(wv.thickness) * SCALE * (0.78 + 0.14 * rise), 0.34 + 0.52 * rise, half_len)
 
 
 func _build_diva_vortex(data: Dictionary) -> void:
@@ -6704,3 +7104,157 @@ func _sync_temple_bell_3d() -> void:
 		dnode.position.y += 0.08 * dt
 		var du: float = float(dust.age) / maxf(float(dust.life), 0.01)
 		dnode.scale = Vector3.ONE * float(dust.scale) * (1.0 + du * 1.8) * (1.0 - smoothstep(0.62, 1.0, du))
+
+
+# ---------- Paper Moon Queen: layered cocoon, blink sigil and spinning slips ----------
+func _moon_paper_mat(color: Color, alpha: float, emission: float = 0.0, metal: float = 0.05) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(color.r, color.g, color.b, alpha)
+	mat.roughness = 0.38
+	mat.metallic = metal
+	mat.emission_enabled = emission > 0.0
+	mat.emission = color
+	mat.emission_energy_multiplier = emission
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return mat
+
+
+func _moon_clear_views() -> void:
+	if not is_instance_valid(moon_paper_root):
+		return
+	for child in moon_paper_root.get_children():
+		moon_paper_root.remove_child(child)
+		child.queue_free()
+	moon_cocoon_views.clear()
+	moon_blink_views.clear()
+	moon_spin_views.clear()
+
+
+func _build_moon_cocoon() -> void:
+	var palette: Array = [Color("#f4d99a"), Color("#c79c5d"), Color("#efabc0"), Color("#b78355"), Color("#ffe9b5"), Color("#d59a86")]
+	for layer_i in range(6):
+		var layer := Node3D.new()
+		layer.name = "PaperCocoonLayer%d" % (layer_i + 1)
+		moon_paper_root.add_child(layer)
+		var mat := _moon_paper_mat(palette[layer_i], 0.92 - 0.022 * float(layer_i), 0.04 + 0.02 * float(layer_i), 0.04)
+		var strips: Array = []
+		for strip_i in range(10):
+			var a: float = TAU * float(strip_i) / 10.0 + float(layer_i) * 0.24
+			var tilt: float = 0.42 * sin(float(layer_i) * 1.37 + float(strip_i) * 0.7)
+			var strip := _mi(layer, _box(Vector3(0.46, 0.10, 1.42)), mat,
+				Vector3(cos(a) * (0.92 - 0.105 * float(layer_i)), 0.82 + 0.12 * sin(float(layer_i) * 1.6), sin(a) * (0.92 - 0.105 * float(layer_i))),
+				Vector3(tilt, -a, 0.48 * sin(a * 1.3 + float(layer_i))))
+			strip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+			strips.append(strip)
+		var band := _mi(layer, _tor(0.78 - 0.095 * float(layer_i), 0.91 - 0.105 * float(layer_i), 28), mat,
+			Vector3(0.0, 0.52 + 0.20 * float(layer_i), 0.0), Vector3(0.30 * sin(float(layer_i)), 0.0, 0.22 * cos(float(layer_i))))
+		layer.visible = false
+		moon_cocoon_views.append({"node": layer, "strips": strips, "band": band, "mat": mat, "layer": layer_i})
+
+
+func _build_moon_blink_view() -> void:
+	var group := Node3D.new()
+	group.name = "MoonBlinkTarget3D"
+	moon_paper_root.add_child(group)
+	var ring_mat := _moon_paper_mat(Color("#fff0b0"), 0.72, 1.8, 0.15)
+	var petals: Array = []
+	for i in range(3):
+		var ring := _mi(group, _tor(0.58 - 0.12 * float(i), 0.72 - 0.12 * float(i), 30), ring_mat, Vector3(0.0, 0.05 + 0.06 * float(i), 0.0), Vector3.ZERO, Vector3(1.0, 0.42, 1.0))
+		petals.append(ring)
+	for i in range(8):
+		var a: float = TAU * float(i) / 8.0
+		var slip := _mi(group, _box(Vector3(0.18, 0.035, 0.58)), ring_mat, Vector3(cos(a) * 0.78, 0.22 + 0.10 * sin(float(i)), sin(a) * 0.78), Vector3(0.25 * sin(float(i)), -a, 0.4))
+		petals.append(slip)
+	for node in petals:
+		(node as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	moon_blink_views.append({"group": group, "nodes": petals, "mat": ring_mat})
+
+
+func _build_moon_spin_view() -> void:
+	var group := Node3D.new()
+	group.name = "MoonSpinSlips3D"
+	moon_paper_root.add_child(group)
+	var mats: Array = [_moon_paper_mat(Color("#fff8de"), 0.94, 1.3, 0.05), _moon_paper_mat(Color("#ffc9d8"), 0.88, 1.0, 0.04), _moon_paper_mat(Color("#f0dfaa"), 0.94, 1.1, 0.05)]
+	var rings: Array = []
+	for ri in range(3):
+		var orbit := Node3D.new()
+		orbit.name = "SlipOrbit%d" % (ri + 1)
+		group.add_child(orbit)
+		var slips: Array = []
+		for i in range(9 + ri * 3):
+			var a: float = TAU * float(i) / float(9 + ri * 3)
+			var radius: float = 0.82 + 0.44 * float(ri)
+			var slip := _mi(orbit, _box(Vector3(0.20, 0.04, 0.62)), mats[ri], Vector3(cos(a) * radius, 0.54 + 0.20 * float(ri), sin(a) * radius), Vector3(0.18 * sin(float(i)), -a + 0.9, 0.25))
+			slip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			slips.append(slip)
+		rings.append({"node": orbit, "slips": slips, "speed": 12.5 - 2.4 * float(ri)})
+	moon_spin_views.append({"group": group, "rings": rings, "mats": mats})
+
+
+func _sync_moon_paper_3d() -> void:
+	if not is_instance_valid(moon_paper_root):
+		return
+	var boss: Dictionary = {}
+	if int(game.night_i) == 5:
+		for e in game.enemies:
+			if bool(e.get("is_boss", false)) and not bool(e.get("boss_mini", false)) and not bool(e.get("dead", false)):
+				boss = e
+				break
+	if boss.is_empty():
+		moon_paper_root.visible = false
+		if moon_cocoon_signature != "":
+			moon_cocoon_signature = ""
+			_moon_clear_views()
+		return
+	moon_paper_root.visible = true
+	var uid: int = int(boss.uid) + int(boss.get("paper_cocoon_count", 0)) * 1000
+	var sig := str(uid)
+	if sig != moon_cocoon_signature or moon_cocoon_views.is_empty():
+		moon_cocoon_signature = sig
+		_moon_clear_views()
+		_build_moon_cocoon()
+		_build_moon_blink_view()
+		_build_moon_spin_view()
+	var sim: float = float(game.anim_time)
+	var boss_pos: Vector2 = boss.pos
+	var cocoon_active: bool = bool(boss.get("paper_cocoon_active", false))
+	var cocoon_t: float = float(boss.get("paper_cocoon_t", 0.0))
+	var cocoon_duration: float = maxf(float(boss.get("paper_cocoon_duration", 3.2)), 0.01)
+	var wrappers: int = clampi(int(ceil((1.0 - cocoon_t / cocoon_duration) * 6.0)), 0, 6) if cocoon_active else 0
+	for vi in range(moon_cocoon_views.size()):
+		var view: Dictionary = moon_cocoon_views[vi]
+		var layer: Node3D = view.node
+		layer.visible = cocoon_active and vi <= wrappers
+		if not layer.visible:
+			continue
+		var settle: float = clampf((float(wrappers) - float(vi) + 0.35) / 1.0, 0.0, 1.0)
+		layer.position = w3(boss_pos, 0.0)
+		layer.rotation.y = sim * (0.34 + 0.08 * float(vi)) * (1.0 if vi % 2 == 0 else -1.0)
+		layer.scale = Vector3.ONE * lerpf(1.36, 0.94 + 0.018 * sin(sim * 5.0 + float(vi)), settle)
+		(view.mat as StandardMaterial3D).emission_energy_multiplier = 0.06 + 0.07 * settle + 0.035 * sin(sim * 4.2 + float(vi))
+	var blink_t: float = float(boss.get("paper_blink_warn_t", 0.0))
+	if not moon_blink_views.is_empty():
+		var bview: Dictionary = moon_blink_views[0]
+		var bgroup: Node3D = bview.group
+		bgroup.visible = blink_t > 0.0
+		if bgroup.visible:
+			bgroup.position = w3(boss.get("paper_blink_target", boss_pos), 0.02)
+			bgroup.rotation.y = sim * 4.4
+			var pulse: float = 0.5 + 0.5 * sin(sim * 15.0)
+			bgroup.scale = Vector3.ONE * (0.90 + 0.16 * pulse)
+			(bview.mat as StandardMaterial3D).emission_energy_multiplier = 1.2 + 1.3 * pulse
+	if not moon_spin_views.is_empty():
+		var sview: Dictionary = moon_spin_views[0]
+		var sgroup: Node3D = sview.group
+		var spinning: bool = bool(boss.get("paper_spinning", false))
+		sgroup.visible = spinning
+		if spinning:
+			sgroup.position = w3(boss_pos, 0.0)
+			var spin_energy: float = 1.0 if float(boss.get("paper_spin_t", 0.0)) > 0.15 else 0.55
+			for ri in range(sview.rings.size()):
+				var ring: Dictionary = sview.rings[ri]
+				var orbit: Node3D = ring.node
+				orbit.rotation.y = sim * float(ring.speed) * (1.0 if ri % 2 == 0 else -1.0)
+				orbit.rotation.z = 0.12 * sin(sim * 3.0 + float(ri))
+			(sview.mats[0] as StandardMaterial3D).emission_energy_multiplier = 0.9 + 0.8 * spin_energy
