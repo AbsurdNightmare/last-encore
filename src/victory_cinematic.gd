@@ -13,6 +13,7 @@ extends Node2D
 signal finished
 
 const DATA = preload("res://src/data.gd")
+const I18N = preload("res://src/i18n.gd")
 const W := 1280.0
 const H := 720.0
 
@@ -744,7 +745,7 @@ func _draw_overture(t: float) -> void:
 	var hand_ang := -PI * 0.5 + TAU * (1.0 - u)
 	draw_line(ce, ce + Vector2(cos(hand_ang), sin(hand_ang)) * 92.0, _with_a(CREAM, 0.80 * a), 3.0, true)
 	draw_circle(ce, 5.0, _with_a(GOLD, a))
-	draw_string(_f_display, Vector2(0.0, ce.y + 38.0), "终场", HORIZONTAL_ALIGNMENT_CENTER, W, 78, _with_a(CREAM, a))
+	draw_string(_f_display, Vector2(0.0, ce.y + 38.0), I18N.t("终场"), HORIZONTAL_ALIGNMENT_CENTER, W, 78, _with_a(CREAM, a))
 	draw_string(_f_mono, Vector2(0.0, ce.y + 61.0), _spaced("LAST ENCORE"), HORIZONTAL_ALIGNMENT_CENTER, W, 11, _with_a(GOLD, 0.82 * a))
 
 
@@ -783,8 +784,8 @@ func _draw_lamps(t: float) -> void:
 			Vector2(x + 9.0, y - 20.0), Vector2(x - 9.0, y - 20.0),
 		]), _with_a(GOLD, a))
 		draw_line(Vector2(x - 20.0, y - 8.0), Vector2(x + 20.0, y - 8.0), _with_a(GOLD.lightened(0.25), a), 2.0, true)
-		draw_string(_f_sans, Vector2(x - 115.0, y + 49.0), str(it.get("chapter", "")), HORIZONTAL_ALIGNMENT_CENTER, 230.0, 14, _with_a(ac.lightened(0.25), 0.95 * a))
-		draw_string(_f_display, Vector2(x - 115.0, y + 80.0), str(it.get("title", "")), HORIZONTAL_ALIGNMENT_CENTER, 230.0, 24, _with_a(CREAM, a))
+		draw_string(_f_sans, Vector2(x - 115.0, y + 49.0), I18N.t(str(it.get("chapter", ""))), HORIZONTAL_ALIGNMENT_CENTER, 230.0, 14, _with_a(ac.lightened(0.25), 0.95 * a))
+		draw_string(_f_display, Vector2(x - 115.0, y + 80.0), I18N.t(str(it.get("title", ""))), HORIZONTAL_ALIGNMENT_CENTER, 230.0, 24, _with_a(CREAM, a))
 
 
 # ----------------------------------------------------------------------------
@@ -883,8 +884,8 @@ func _draw_stage_caption(t: float) -> void:
 		ch = "终场"
 	draw_line(Vector2(592.0, 558.0), Vector2(688.0, 558.0), _with_a(_accent, 0.55 * a), 1.8, true)
 	draw_circle(Vector2(640.0, 558.0), 2.6, _with_a(_accent, a))
-	draw_string(_f_display, Vector2(0.0, 600.0), "%s · 终场" % ch, HORIZONTAL_ALIGNMENT_CENTER, W, 31, _with_a(CREAM, a))
-	draw_string(_f_sans, Vector2(0.0, 633.0), "灯还亮着，掌声没有停。", HORIZONTAL_ALIGNMENT_CENTER, W, 21, _with_a(BLUE_GRAY, a))
+	draw_string(_f_display, Vector2(0.0, 600.0), I18N.t("%s · 终场" % ch), HORIZONTAL_ALIGNMENT_CENTER, W, 31, _with_a(CREAM, a))
+	draw_string(_f_sans, Vector2(0.0, 633.0), I18N.t("灯还亮着，掌声没有停。"), HORIZONTAL_ALIGNMENT_CENTER, W, 21, _with_a(BLUE_GRAY, a))
 
 
 # ----------------------------------------------------------------------------
@@ -942,8 +943,8 @@ func _draw_finale(t: float) -> void:
 		return
 	var ta := _smooth(clampf((t - T_TITLE) / 0.38, 0.0, 1.0))
 	var rise := 22.0 * (1.0 - ta)
-	draw_string(_f_display, Vector2(0.0, 110.0 + rise + 4.0), "终场加演", HORIZONTAL_ALIGNMENT_CENTER, W, 86, Color(0.0, 0.0, 0.0, 0.38 * ta))
-	draw_string(_f_display, Vector2(0.0, 110.0 + rise), "终场加演", HORIZONTAL_ALIGNMENT_CENTER, W, 86, _with_a(CREAM, ta))
+	draw_string(_f_display, Vector2(0.0, 110.0 + rise + 4.0), I18N.t("终场加演"), HORIZONTAL_ALIGNMENT_CENTER, W, 86, Color(0.0, 0.0, 0.0, 0.38 * ta))
+	draw_string(_f_display, Vector2(0.0, 110.0 + rise), I18N.t("终场加演"), HORIZONTAL_ALIGNMENT_CENTER, W, 86, _with_a(CREAM, ta))
 	var sa := _smooth(clampf((t - (T_TITLE + 0.15)) / 0.38, 0.0, 1.0))
 	if sa > 0.0:
 		draw_string(_f_mono, Vector2(0.0, 147.0 + 8.0 * (1.0 - sa)), _spaced("CURTAIN CALL"), HORIZONTAL_ALIGNMENT_CENTER, W, 15, _with_a(GOLD, 0.88 * sa))
@@ -954,7 +955,7 @@ func _draw_finale(t: float) -> void:
 		_diamond(Vector2(640.0, 168.0), 2.1, _with_a(INK, 0.9 * la))
 	var qa := _smooth(clampf((t - (T_TITLE + 0.30)) / 0.42, 0.0, 1.0))
 	if qa > 0.0:
-		draw_string(_f_display, Vector2(0.0, 214.0 + 8.0 * (1.0 - qa)), "灯还亮着，掌声没有停。", HORIZONTAL_ALIGNMENT_CENTER, W, 30, _with_a(CREAM, 0.94 * qa))
+		draw_string(_f_display, Vector2(0.0, 214.0 + 8.0 * (1.0 - qa)), I18N.t("灯还亮着，掌声没有停。"), HORIZONTAL_ALIGNMENT_CENTER, W, 30, _with_a(CREAM, 0.94 * qa))
 	var ia := _smooth(clampf((t - (T_TITLE + 0.42)) / 0.58, 0.0, 1.0))
 	if ia > 0.0:
 		_draw_final_info(t, ia)
@@ -967,15 +968,15 @@ func _draw_final_info(t: float, a: float) -> void:
 	if name_s.strip_edges().is_empty():
 		name_s = "无名演员"
 	var role_s := str(_actor.get("role", "今夜的演员"))
-	draw_string(_f_display, Vector2(nx, 594.0), name_s, HORIZONTAL_ALIGNMENT_CENTER, nw, 40, _with_a(CREAM, a))
-	draw_string(_f_sans, Vector2(nx, 624.0), role_s, HORIZONTAL_ALIGNMENT_CENTER, nw, 17, _with_a(BLUE_GRAY, 0.92 * a))
+	draw_string(_f_display, Vector2(nx, 594.0), I18N.t(name_s), HORIZONTAL_ALIGNMENT_CENTER, nw, 40, _with_a(CREAM, a))
+	draw_string(_f_sans, Vector2(nx, 624.0), I18N.t(role_s), HORIZONTAL_ALIGNMENT_CENTER, nw, 17, _with_a(BLUE_GRAY, 0.92 * a))
 	# The three night lanterns have become lines on tonight's programme.
 	var rx := 456.0
 	var rw := 704.0
 	var n: int = maxi(_route.size(), 1)
 	var gap := 20.0
 	var cw := (rw - gap * float(n - 1)) / float(n)
-	draw_string(_f_sans, Vector2(rx, 317.0), "三夜 · 同台", HORIZONTAL_ALIGNMENT_LEFT, rw, 15, _with_a(_accent.lightened(0.12), 0.90 * a))
+	draw_string(_f_sans, Vector2(rx, 317.0), I18N.t("三夜 · 同台"), HORIZONTAL_ALIGNMENT_LEFT, rw, 15, _with_a(_accent.lightened(0.12), 0.90 * a))
 	var line_right := rx + cw * float(n) + gap * float(n - 1)
 	draw_line(Vector2(rx + 92.0, 312.0), Vector2(line_right, 312.0), _with_a(GOLD, 0.18 * a), 1.0, true)
 	for i in range(_route.size()):
@@ -983,21 +984,21 @@ func _draw_final_info(t: float, a: float) -> void:
 		var x := rx + float(i) * (cw + gap)
 		var ac: Color = _color_of(it.get("accent", null), _accent)
 		draw_line(Vector2(x, 332.0), Vector2(x + 30.0, 332.0), _with_a(ac, 0.92 * a), 2.6, true)
-		draw_string(_f_sans, Vector2(x, 356.0), str(it.get("chapter", "")), HORIZONTAL_ALIGNMENT_LEFT, cw, 15, _with_a(ac.lightened(0.18), 0.95 * a))
-		draw_string(_f_display, Vector2(x, 393.0), str(it.get("title", "")), HORIZONTAL_ALIGNMENT_LEFT, cw, 30, _with_a(CREAM, a))
+		draw_string(_f_sans, Vector2(x, 356.0), I18N.t(str(it.get("chapter", ""))), HORIZONTAL_ALIGNMENT_LEFT, cw, 15, _with_a(ac.lightened(0.18), 0.95 * a))
+		draw_string(_f_display, Vector2(x, 393.0), I18N.t(str(it.get("title", ""))), HORIZONTAL_ALIGNMENT_LEFT, cw, 30, _with_a(CREAM, a))
 	# Quiet numbers: labels, then large display values, no table chrome.
 	var labels := ["用时", "击败", "通关夜数"]
 	var vals := [_time_text, str(_kills), "%d / 3" % clampi(_nights_cleared, 0, 3)]
 	for i in range(3):
 		var x2 := rx + float(i) * (cw + gap)
-		draw_string(_f_sans, Vector2(x2, 457.0), labels[i], HORIZONTAL_ALIGNMENT_LEFT, cw, 14, _with_a(SOFT, 0.94 * a))
+		draw_string(_f_sans, Vector2(x2, 457.0), I18N.t(labels[i]), HORIZONTAL_ALIGNMENT_LEFT, cw, 14, _with_a(SOFT, 0.94 * a))
 		draw_string(_f_display, Vector2(x2, 497.0), vals[i], HORIZONTAL_ALIGNMENT_LEFT, cw, 35, _with_a(CREAM, a))
 	draw_line(Vector2(rx, 520.0), Vector2(rx + rw, 520.0), _with_a(GOLD, 0.20 * a), 1.2, true)
 	_diamond(Vector2(rx, 520.0), 3.4, _with_a(GOLD, 0.58 * a))
-	draw_string(_f_display, Vector2(rx, 556.0), "这一晚，圆满谢幕。", HORIZONTAL_ALIGNMENT_LEFT, rw, 26, _with_a(CREAM, 0.92 * a))
+	draw_string(_f_display, Vector2(rx, 556.0), I18N.t("这一晚，圆满谢幕。"), HORIZONTAL_ALIGNMENT_LEFT, rw, 26, _with_a(CREAM, 0.92 * a))
 	var fa := _smooth(clampf((t - (T_TITLE + 0.8)) / 0.5, 0.0, 1.0))
 	if fa > 0.0:
-		draw_string(_f_mono, Vector2(0.0, 690.0), _spaced("LAST ENCORE") + "   ·   终场铃", HORIZONTAL_ALIGNMENT_CENTER, W, 11, _with_a(SOFT, 0.52 * fa * a))
+		draw_string(_f_mono, Vector2(0.0, 690.0), _spaced("LAST ENCORE") + I18N.t("   ·   终场铃"), HORIZONTAL_ALIGNMENT_CENTER, W, 11, _with_a(SOFT, 0.52 * fa * a))
 		# A few closing glints kept out of the text columns.
 		var glint := 0.5 + 0.5 * sin(t * 2.1)
 		_spark(Vector2(92.0, 122.0), 5.0 + 2.0 * glint, _with_a(_accent, (0.25 + 0.30 * glint) * fa * a))

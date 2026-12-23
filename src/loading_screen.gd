@@ -49,10 +49,6 @@ func close() -> void:
 	end_loading()
 
 
-func is_open() -> bool:
-	return _open
-
-
 func _z_keep_low() -> void:
 	# The root assigns its own z-index immediately after new(); do not stomp on it.
 	pass

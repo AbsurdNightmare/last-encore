@@ -2,10 +2,11 @@ extends Node2D
 ## 终场铃 · LAST ENCORE
 ## A compact top-down roguelike variety show. Everything you see is drawn procedurally
 ## with Godot's CanvasItem API — no imported models, textures or fonts are required.
-## Controls: WASD/arrows, mouse aim + LMB attack, Q signature skill, Space dash,
+## Controls: mouse+keyboard or keyboard-only combat; both are rebindable.
 ## Everything is clickable. Esc pauses; menus and cards are chosen with the mouse.
 
 const D = preload("res://src/data.gd")
+const I18N = preload("res://src/i18n.gd")
 const ARENA = D.ARENA
 const STATE_MENU = 0
 const STATE_PLAY = 1
@@ -18,6 +19,15 @@ const STATE_SETTINGS = 7
 const STATE_LOBBY = 8
 const SAVE_PATH := "user://last_encore_profile.json"
 const LEVEL_COSTS := [4, 7, 10, 13]
+## Rebindable keyboard actions. The mouse stays on the mouse: LMB attacks,
+## RMB casts the equipped skill. Arrow keys keep working as extra movement.
+const DEFAULT_KEYBINDS := {
+	"move_up": KEY_W, "move_down": KEY_S, "move_left": KEY_A, "move_right": KEY_D,
+	"attack": KEY_J, "skill": KEY_K, "dash": KEY_SPACE, "interact": KEY_E,
+	"map": KEY_TAB, "stats": KEY_C, "pause": KEY_ESCAPE, "confirm": KEY_ENTER,
+}
+const CONTROL_MOUSE := "mouse"
+const CONTROL_KEYBOARD := "keyboard"
 const WEAPON_GLYPH = {
 	"drumsticks": "槌", "scissors": "剪", "stool": "凳", "horn": "号",
 	"hat": "杖", "program": "单", "umbrella": "伞", "ladle": "勺",
@@ -47,6 +57,7 @@ var room_optional: Dictionary = {}
 var room_loot: Dictionary = {}
 var room_pillars: Dictionary = {}
 var room_spikes: Dictionary = {}
+var room_lava: Dictionary = {}
 var floor_corridors: Array = []
 var mini_boss_idx := 0
 var big_boss_idx := 0
@@ -68,6 +79,7 @@ var p_bullets: Array = []
 var e_bullets: Array = []
 var enemy_fx: Array = []
 var enemy_fx_seq: int = 0
+var boss_ultimate: Dictionary = {}
 var zones: Array = []
 var waves: Array = []
 var rings: Array = []
@@ -75,11 +87,14 @@ var slashes: Array = []
 var particles: Array = []
 var floaters: Array = []
 var flairs: Array = []
+var ground_cracks: Array = []
+var ground_debris: Array = []
 var reward: Dictionary = {}
 var room_active = false
 var input_grace = 0.0
 var screen_flash = 0.0
 var flash_color = Color("#ffffff")
+var render_shadow_heavy := false
 var hit_stop := 0.0
 var camera_shake := 0.0
 var hit_chain := 0
@@ -112,9 +127,23 @@ var profile: Dictionary = {}
 var settings_from := STATE_MENU
 var lobby_msg := ""
 var title_confirm_new := false
+var boss_lab_active := false
+var boss_lab_open := false
+var boss_lab_focus := 0
+var boss_lab_index := 0
+var boss_lab_bell_stage := 1
 var run_shard_gain := 0
 var run_reward_claimed := false
 var setting_drag := -1
+var settings_tab := 0
+var settings_focus := 0
+var key_capture_action := ""
+var menu_focus := 0
+var reward_focus := 0
+var pause_focus := 0
+var lobby_focus := 0
+var stats_tab := 0
+var stats_focus := 0
 var run_loading := 0.0
 var loading_next_floor := false
 var night_i := 0
@@ -125,16 +154,13 @@ var victory_cinematic
 var victory_cinematic_done := false
 var clear_wait := 0.0
 var pending_clear_reward := false
+var trial_time_left := 0.0
+var trial_running := false
+var trial_failed := false
 var portal_active := false
 var portal_done := false
 var portal_pos := Vector2.ZERO
 
-const MENU_START_RECT = Rect2(488, 624, 304, 48)
-const PAUSE_RESUME_RECT = Rect2(490, 388, 300, 54)
-const PAUSE_QUIT_RECT = Rect2(524, 456, 232, 44)
-const CURTAIN_BUTTON_RECT = Rect2(500, 558, 280, 52)
-const DEAD_BUTTON_RECT = Rect2(466, 560, 348, 52)
-const VICTORY_BUTTON_RECT = Rect2(466, 592, 348, 52)
 const LOBBY_BOUNDS := Rect2(250.0, 258.0, 780.0, 322.0)
 const LOBBY_MIRROR := Vector2(304.0, 326.0)
 const LOBBY_WARDROBE := Vector2(968.0, 326.0)
@@ -147,14 +173,36 @@ var lobby_near := ""
 
 # Every night uses the same enemy pacing and durability baseline. Which three
 # nights were drawn may change the show, never the damage numbers.
-const ENEMY_HP_REF := 1.75
+const ENEMY_HP_REF := 1.92
 const ENEMY_DMG_REF := 1.35
 const ENEMY_SPEED_REF := 1.10
+# Visual-only pools have hard ceilings so a dense swarm plus rapid attacks
+# cannot turn a moment of spectacle into seconds of unbounded draw work.
+const MAX_ENEMY_FX := 160
+const MAX_RINGS := 96
+const MAX_SLASHES := 72
+const MAX_PARTICLES := 520
+const MAX_FLOATERS := 72
+const MAX_FLAIRS := 80
+const MAX_PLAYER_BULLETS := 520
+const MAX_ENEMY_BULLETS := 520
+const BOSS_ULTIMATES := ["red_curtain", "four_choirs", "zero_bell", "drowned_cyclone", "four_masks", "paper_moon_bloom", "molten_pour"]
+const BOSS_ULTIMATE_NAMES := ["终幕·满堂红", "分裂合唱", "古寺鸣钟", "洋流回旋", "四面假面舞", "折月成花", "大熔铸·赤金浇注"]
+const BOSS_ULTIMATE_HINTS := [
+	"红绒从两侧合拢前，打碎左右各两个幕钩；四钩尽断，大幕才会停住",
+	"二阶段两个声部轮流散射包夹；三阶段四声部散射后合拢，追踪合体激光",
+	"二阶段看准大钟落点；三阶段终场铃退场后会连续砸落五口大钟",
+	"二阶段看准三连洋流扇面；三阶段打碎三处珊瑚锚，别被螺旋吸进涡心爆发",
+	"找出白羽搏动的真身并攻击；放过它会被四面齐射",
+	"只站月白花瓣；最后纸鹤所在的白瓣是唯一安全区",
+	"带着浇注头画弧，借冷却熔岩与柱子断流；最多铺十六格",
+]
 const THEMED_AI_SPECIES := [
 	"heckler", "inverted_heckler", "bronze_heckler", "drowned_horn",
 	"falling_anchor", "coral_lantern", "mask_jester", "ribbon_dancer",
 	"mirror_waiter", "champagne_muse", "briar_ravager",
 	"bellflower_watcher", "wisteria_maid",
+	"slag_runner", "rivet_sentry", "crucible_crab", "bellows_warden", "anvil_duelist",
 ]
 
 
@@ -180,8 +228,13 @@ func _ready() -> void:
 	_setup_3d_stage()
 	ui = preload("res://src/ui.gd").new(self)
 	profile = _load_profile()
+	I18N.set_lang(String(profile.settings.get("lang", "zh")))
+	# Font families follow the active language. Rebuild after loading the save:
+	# the first set above was only a fallback before the profile was available.
+	_make_fonts()
 	selected_char = int(profile.selected)
 	menu_sel = selected_char
+	menu_focus = 0 if FileAccess.file_exists(SAVE_PATH) else 1
 	_apply_settings()
 	_apply_window_settings()
 	state = STATE_MENU
@@ -192,7 +245,8 @@ func _default_profile() -> Dictionary:
 	return {
 		"version": 4, "shards": 0, "levels": [1, 1, 1, 1, 1, 1], "skills": [0, 0, 0, 0, 0, 0],
 		"selected": 0, "settings": {"master": 0.8, "sfx": 0.8, "fullscreen": true, "damage_numbers": true,
-			"screen_shake": true, "resolution": 0},
+			"screen_shake": true, "resolution": 0, "keys": DEFAULT_KEYBINDS.duplicate(), "lang": "zh",
+			"control_mode": CONTROL_MOUSE},
 		"run": "", "runs": 0, "wins": 0,
 	}
 
@@ -229,6 +283,23 @@ func _load_profile() -> Dictionary:
 	for setting_key in default_settings.keys():
 		if not p.settings.has(setting_key):
 			p.settings[setting_key] = default_settings[setting_key]
+	# Key bindings upgrade in place: unknown actions are dropped and any
+	# missing (or malformed) action falls back to its default key.
+	if not p.settings.keys is Dictionary:
+		p.settings.keys = DEFAULT_KEYBINDS.duplicate()
+	for action in DEFAULT_KEYBINDS.keys():
+		var bound = p.settings.keys.get(action, null)
+		if typeof(bound) in [TYPE_INT, TYPE_FLOAT] and int(bound) > 0:
+			p.settings.keys[action] = int(bound)
+		else:
+			p.settings.keys[action] = int(DEFAULT_KEYBINDS[action])
+	for action in p.settings.keys.keys():
+		if not DEFAULT_KEYBINDS.has(action):
+			p.settings.keys.erase(action)
+	if not String(p.settings.get("lang", "zh")) in ["zh", "en"]:
+		p.settings.lang = "zh"
+	if not String(p.settings.get("control_mode", CONTROL_MOUSE)) in [CONTROL_MOUSE, CONTROL_KEYBOARD]:
+		p.settings.control_mode = CONTROL_MOUSE
 	if saved_version < 4:
 		p.settings.fullscreen = true
 	p.version = 4
@@ -363,7 +434,13 @@ func _go_title() -> void:
 	state = STATE_MENU
 	map_open = false
 	stats_open = false
+	boss_lab_active = false
+	boss_lab_open = false
+	boss_lab_bell_stage = 1
 	title_confirm_new = false
+	menu_focus = 0
+	if not FileAccess.file_exists(SAVE_PATH):
+		menu_focus = 1
 	_clear_transients()
 	_play_sfx("click", 0.8, -4.0)
 
@@ -372,7 +449,11 @@ func _go_lobby() -> void:
 	state = STATE_LOBBY
 	map_open = false
 	stats_open = false
+	boss_lab_active = false
+	boss_lab_open = false
+	boss_lab_bell_stage = 1
 	lobby_panel = ""
+	lobby_focus = clampi(int(profile.skills[int(selected_char)]), 0, 2)
 	lobby_selecting = true
 	lobby_actors.clear()
 	for i in range(D.CHARS.size()):
@@ -423,6 +504,7 @@ func _lobby_open_station(station: String) -> void:
 		_play_sfx("click", 1.0, -4.0)
 	elif station == "wardrobe":
 		lobby_panel = "wardrobe"
+		lobby_focus = clampi(int(profile.skills[int(selected_char)]), 0, 2)
 		_play_sfx("click", 1.0, -4.0)
 	elif station == "exit":
 		_start_run(selected_char)
@@ -438,7 +520,10 @@ func _char_level(ci: int) -> int:
 
 func _equipped_skill(ci: int) -> Dictionary:
 	var sets: Array = D.SKILL_SETS[D.CHARS[ci].id]
-	return sets[clampi(int(profile.skills[ci]), 0, 2)]
+	var slot: int = int(profile.skills[ci])
+	if state in [STATE_PLAY, STATE_PAUSE, STATE_REWARD, STATE_CURTAIN, STATE_DEAD] and not player.is_empty() and int(player.get("char", -1)) == ci:
+		slot = int(player.get("skill_slot", slot))
+	return sets[clampi(slot, 0, 2)]
 
 
 func _upgrade_selected() -> void:
@@ -491,26 +576,6 @@ func _select_skill(ci: int, slot: int) -> void:
 	_play_sfx("click", 1.1, -5.0)
 
 
-func _cycle_lobby_skill() -> void:
-	var ci: int = int(selected_char)
-	var sets: Array = D.SKILL_SETS[D.CHARS[ci].id]
-	var usable: Array = []
-	for i in range(sets.size()):
-		if int(sets[i].unlock) <= _char_level(ci):
-			usable.append(i)
-	if usable.size() <= 1:
-		lobby_msg = "升到 Lv.3 / Lv.5 解锁其余技能"
-		return
-	var at: int = usable.find(int(profile.skills[ci]))
-	if at < 0:
-		at = 0
-	var next_slot: int = int(usable[(at + 1) % usable.size()])
-	profile.skills[ci] = next_slot
-	lobby_msg = "%s 换上了「%s」。" % [D.CHARS[ci].name, String(sets[next_slot].name)]
-	_save_profile()
-	_play_sfx("click", 1.08, -5.0)
-
-
 func _save_run_snapshot() -> void:
 	if player.is_empty():
 		return
@@ -524,6 +589,7 @@ func _save_run_snapshot() -> void:
 		"player": player, "stats": stats, "run_stats": run_stats,
 		"room_active": room_active, "run_shard_gain": run_shard_gain,
 		"run_reward_claimed": run_reward_claimed,
+		"trial_time_left": trial_time_left, "trial_running": trial_running, "trial_failed": trial_failed,
 	}
 	profile.run = var_to_str(snap)
 	_save_profile()
@@ -553,6 +619,8 @@ func _resume_saved_run() -> bool:
 	uid_counter = int(snap.uid_counter)
 	sim_time = float(snap.sim_time)
 	player = snap.player
+	if not player.has("dressing_original_skill_slot"):
+		player["dressing_original_skill_slot"] = -1
 	for key in ["paths", "rhythm_stack", "rhythm_t", "echo_t", "guard_cd", "guard_ready", "guard_break_seq", "dash_mark_hit", "tempest_amp", "tempest_finale", "fusillade_duration", "spark_ended",
 			"jz_cap_cd", "twin_volley_seq", "twin_hit_uids", "twin_b0", "twin_b1", "twin_bloom_done", "twin_link_left", "twin_reserved", "twin_chain_len",
 			"twin_expected_main", "twin_main_hits", "twin_boost_volley", "twin_bloom_enabled", "cloth_seq", "cloth_expire", "cloth_layers", "cloth_cd", "streak", "streak_last_seq"]:
@@ -577,6 +645,9 @@ func _resume_saved_run() -> bool:
 		run_stats["camp_heals"] = 0
 	run_shard_gain = int(snap.run_shard_gain)
 	run_reward_claimed = bool(snap.run_reward_claimed)
+	trial_time_left = float(snap.get("trial_time_left", 0.0))
+	trial_running = bool(snap.get("trial_running", false))
+	trial_failed = bool(snap.get("trial_failed", false))
 	_build_floor_corridors()
 	_build_room_hazards()
 	_clear_transients()
@@ -710,23 +781,37 @@ func _setup_3d_stage() -> void:
 
 
 func _make_fonts() -> void:
+	var use_english: bool = I18N.lang() == I18N.LANG_EN
 	f_sans = SystemFont.new()
-	f_sans.font_names = PackedStringArray([
-		"Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC",
-		"Source Han Sans SC", "SimHei", "sans-serif",
-	])
+	if use_english:
+		# Latin fonts lead in English so the language switch changes the actual
+		# letterforms. CJK faces stay at the end for bilingual labels and names.
+		f_sans.font_names = PackedStringArray([
+			"Segoe UI", "Arial", "Noto Sans", "Microsoft YaHei UI", "Microsoft YaHei", "sans-serif",
+		])
+	else:
+		f_sans.font_names = PackedStringArray([
+			"Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC",
+			"Source Han Sans SC", "SimHei", "sans-serif",
+		])
 	f_sans.font_weight = 500
 	f_sans.allow_system_fallback = true
 	f_display = SystemFont.new()
-	f_display.font_names = PackedStringArray([
-		"KaiTi", "STKaiti", "Kaiti SC", "SimSun", "Songti SC", "Noto Serif CJK SC",
-		"Microsoft YaHei", "serif",
-	])
+	if use_english:
+		f_display.font_names = PackedStringArray([
+			"Cambria", "Georgia", "Palatino Linotype", "Times New Roman", "Noto Serif",
+			"Microsoft YaHei UI", "serif",
+		])
+	else:
+		f_display.font_names = PackedStringArray([
+			"KaiTi", "STKaiti", "Kaiti SC", "SimSun", "Songti SC", "Noto Serif CJK SC",
+			"Microsoft YaHei", "serif",
+		])
 	f_display.font_weight = 700
 	f_display.allow_system_fallback = true
 	f_mono = SystemFont.new()
 	f_mono.font_names = PackedStringArray([
-		"Cascadia Mono", "Consolas", "JetBrains Mono", "Microsoft YaHei UI", "monospace",
+		"Cascadia Mono", "Consolas", "JetBrains Mono", "Segoe UI", "Microsoft YaHei UI", "monospace",
 	])
 	f_mono.font_weight = 600
 	f_mono.allow_system_fallback = true
@@ -755,10 +840,9 @@ func _build_sfx() -> void:
 		"swing": ["sfx_swing_1.ogg", "sfx_swing_2.ogg", "sfx_swing_3.ogg", "sfx_swing_4.ogg", "sfx_swing_5.ogg"],
 		"thread": ["sfx_thread_1.ogg", "sfx_thread_2.ogg"],
 		"cloth": ["sfx_cloth_1.ogg", "sfx_cloth_2.ogg", "sfx_cloth_3.ogg", "sfx_cloth_4.ogg"],
+		"curtain": ["sfx_cloth_1.ogg", "sfx_cloth_2.ogg", "sfx_cloth_3.ogg", "sfx_cloth_4.ogg"],
 		"skill": ["sfx_power_1.ogg", "sfx_power_2.ogg", "sfx_power_3.ogg", "sfx_power_4.ogg"],
 		"dash": ["sfx_jump_1.ogg", "sfx_jump_2.ogg", "sfx_jump_3.ogg"],
-		"raw_zap": ["sfx_zap_1.ogg", "sfx_zap_2.ogg"],
-		"thunder": ["sfx_thunder_1.ogg", "sfx_thunder_2.ogg", "sfx_thunder_3.ogg"],
 		"warn": ["sfx_error_1.wav", "sfx_error_2.wav", "sfx_low_tone.ogg"],
 		"boss": ["sfx_boss_1.ogg", "sfx_boss_2.ogg", "sfx_bong.wav"],
 	}
@@ -783,6 +867,13 @@ func _build_sfx() -> void:
 		sfx["wand_zap"] = [
 			_make_wave(2100.0, 420.0, 0.11, 0.55, 0.30),
 			_make_wave(1700.0, 380.0, 0.12, 0.50, 0.28),
+		]
+	# Sky bolts use a softer, lower sweep with only a trace of noise. The short
+	# decay keeps three quick hits light instead of turning them into one drone.
+	if not sfx.has("jz_strike"):
+		sfx["jz_strike"] = [
+			_make_wave(560.0, 190.0, 0.085, 0.08, 0.16),
+			_make_wave(500.0, 165.0, 0.095, 0.08, 0.15),
 		]
 
 
@@ -888,11 +979,216 @@ func _unhandled_input(event: InputEvent) -> void:
 		setting_drag = -1
 		_save_profile()
 	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
-		if state == STATE_PLAY and not map_open and not stats_open:
+		if state == STATE_PLAY and not map_open and not stats_open and not _keyboard_only():
 			_use_skill()
 
 
+func _keyboard_only() -> bool:
+	return String(profile.get("settings", {}).get("control_mode", CONTROL_MOUSE)) == CONTROL_KEYBOARD
+
+
+func _key_of(action: String) -> int:
+	return int(profile.get("settings", {}).get("keys", {}).get(action, DEFAULT_KEYBINDS.get(action, 0)))
+
+
+func _key_action(key: int) -> String:
+	for action in DEFAULT_KEYBINDS.keys():
+		if _key_of(String(action)) == key:
+			return String(action)
+	# Keypad Enter confirms too, unless some action was bound to it explicitly.
+	if key == KEY_KP_ENTER:
+		return "confirm"
+	return ""
+
+
+func _key_name(action: String) -> String:
+	return OS.get_keycode_string(_key_of(action))
+
+
+func _assign_key(action: String, key: int) -> void:
+	# Binding a key another action already owns swaps the two, so no action is
+	# ever left without a key.
+	var keys: Dictionary = profile.settings.keys
+	var old: int = int(keys.get(action, DEFAULT_KEYBINDS.get(action, 0)))
+	for other in DEFAULT_KEYBINDS.keys():
+		if String(other) != action and int(keys.get(other, -1)) == key:
+			keys[other] = old
+	keys[action] = key
+	_save_profile()
+
+
+func _reset_keybinds() -> void:
+	profile.settings.keys = DEFAULT_KEYBINDS.duplicate()
+	_save_profile()
+
+
+func _open_settings(from_state: int) -> void:
+	settings_from = from_state
+	settings_tab = 0
+	settings_focus = 0
+	key_capture_action = ""
+	setting_drag = -1
+	title_confirm_new = false
+	state = STATE_SETTINGS
+
+
+func _close_settings() -> void:
+	setting_drag = -1
+	key_capture_action = ""
+	_save_profile()
+	state = settings_from
+	_play_sfx("click", 0.95, -5.0)
+
+
+func _settings_item_count(tab: int) -> int:
+	if tab == 0:
+		return 4
+	if tab == 1:
+		return 6
+	return ui.KEYBIND_ACTIONS.size() + 2
+
+
+func _setting_adjust(delta: int) -> void:
+	if delta == 0:
+		return
+	if settings_tab == 0:
+		if settings_focus <= 1:
+			var key: String = "master" if settings_focus == 0 else "sfx"
+			profile.settings[key] = clampf(float(profile.settings[key]) + float(delta) * 0.05, 0.0, 1.0)
+			_apply_settings()
+			_save_profile()
+			_play_sfx("click", 1.04, -8.0)
+		elif settings_focus == 2:
+			profile.settings.control_mode = CONTROL_MOUSE if _keyboard_only() else CONTROL_KEYBOARD
+			_save_profile()
+			_play_sfx("click", 1.04, -5.0)
+		return
+	if settings_focus == 0:
+		profile.settings.damage_numbers = not bool(profile.settings.damage_numbers)
+	elif settings_focus == 1:
+		profile.settings.screen_shake = not bool(profile.settings.screen_shake)
+	elif settings_focus == 2:
+		profile.settings.fullscreen = not bool(profile.settings.fullscreen)
+		_apply_window_settings()
+	elif settings_focus == 3:
+		var next_lang: String = "en" if String(profile.settings.get("lang", "zh")) == "zh" else "zh"
+		profile.settings.lang = next_lang
+		I18N.set_lang(next_lang)
+		_make_fonts()
+	elif settings_focus == 4:
+		var count: int = WINDOW_RESOLUTIONS.size()
+		profile.settings.resolution = posmod(int(profile.settings.resolution) + delta, count)
+		_apply_window_settings()
+	else:
+		return
+	_save_profile()
+	_play_sfx("click", 1.04, -5.0)
+
+
+func _on_settings_key(key: int) -> void:
+	if not key_capture_action.is_empty():
+		# Escape cancels capture; every other key becomes the new binding.
+		if key != KEY_ESCAPE:
+			_assign_key(key_capture_action, key)
+			_play_sfx("down", 1.05, -5.0)
+		key_capture_action = ""
+		return
+	if key in [KEY_Q, KEY_PAGEUP]:
+		settings_tab = posmod(settings_tab - 1, 3)
+		settings_focus = 0
+		_play_sfx("click", 1.06, -8.0)
+		return
+	if key in [KEY_E, KEY_PAGEDOWN, KEY_TAB]:
+		settings_tab = posmod(settings_tab + 1, 3)
+		settings_focus = 0
+		_play_sfx("click", 1.06, -8.0)
+		return
+	if key == KEY_ESCAPE:
+		_close_settings()
+		return
+	var count: int = _settings_item_count(settings_tab)
+	if settings_tab == 2 and settings_focus < ui.KEYBIND_ACTIONS.size() and key in [KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT]:
+		var col: int = settings_focus / 6
+		var row: int = settings_focus % 6
+		if key == KEY_UP:
+			if row == 0:
+				settings_focus = 12 if col == 0 else 13
+			else:
+				settings_focus = col * 6 + row - 1
+		elif key == KEY_DOWN:
+			if row == 5:
+				settings_focus = 12 if col == 0 else 13
+			else:
+				settings_focus = col * 6 + row + 1
+		elif key == KEY_LEFT or key == KEY_RIGHT:
+			col = 1 - col
+			settings_focus = col * 6 + row
+		_play_sfx("tick", 1.05, -16.0)
+		return
+	if key == KEY_UP:
+		settings_focus = posmod(settings_focus - 1, count)
+		_play_sfx("tick", 1.05, -16.0)
+		return
+	if key == KEY_DOWN:
+		settings_focus = posmod(settings_focus + 1, count)
+		_play_sfx("tick", 1.05, -16.0)
+		return
+	if key == KEY_LEFT or key == KEY_RIGHT:
+		if settings_tab == 2:
+			settings_focus = 12 if key == KEY_LEFT else 13
+			_play_sfx("tick", 1.05, -16.0)
+			return
+		_setting_adjust(-1 if key == KEY_LEFT else 1)
+		return
+	if key in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE]:
+		if settings_tab == 0 and settings_focus == 3:
+			_close_settings()
+		elif settings_tab == 1 and settings_focus == 5:
+			_close_settings()
+		elif settings_tab == 2:
+			if settings_focus < ui.KEYBIND_ACTIONS.size():
+				key_capture_action = String(ui.KEYBIND_ACTIONS[settings_focus])
+				_play_sfx("click", 1.08, -6.0)
+			elif settings_focus == ui.KEYBIND_ACTIONS.size():
+				_reset_keybinds()
+				_play_sfx("click", 1.04, -5.0)
+			else:
+				_close_settings()
+		else:
+			_setting_adjust(1)
+
+
+func _stats_count() -> int:
+	if player.is_empty():
+		return 0
+	if stats_tab == 1:
+		return (player.get("trinkets", []) as Array).size()
+	return (D.ACTOR_PATHS.get(int(player.char), []) as Array).size()
+
+
+func _stats_set_tab(tab: int) -> void:
+	stats_tab = clampi(tab, 0, 1)
+	stats_focus = 0
+
+
+func _stats_step(step: int) -> void:
+	var count: int = _stats_count()
+	stats_focus = posmod(stats_focus + step, count) if count > 0 else 0
+
+
+func _stats_page_step(step: int) -> void:
+	var count: int = _stats_count()
+	if count <= 0:
+		return
+	var page: int = int(stats_focus / ui.STATS_PAGE_SIZE)
+	var last_page: int = int((count - 1) / ui.STATS_PAGE_SIZE)
+	stats_focus = clampi(page + step, 0, last_page) * ui.STATS_PAGE_SIZE
+
+
 func _on_key(key: int) -> void:
+	if state == STATE_SETTINGS:
+		_on_settings_key(key)
+		return
 	if key == KEY_F11:
 		profile.settings.fullscreen = DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_FULLSCREEN
 		_apply_window_settings()
@@ -901,55 +1197,108 @@ func _on_key(key: int) -> void:
 	if key == KEY_F8 and (state == STATE_MENU or state == STATE_LOBBY):
 		_dev_unlock_all()
 		return
+	if state == STATE_MENU and boss_lab_open:
+		if key == KEY_ESCAPE:
+			boss_lab_open = false
+			_play_sfx("click", 0.8, -4.0)
+		elif key in [KEY_LEFT, KEY_A]:
+			boss_lab_focus = posmod(boss_lab_focus - 1, D.BOSSES.size())
+			_play_sfx("tick", 1.05, -16.0)
+		elif key in [KEY_RIGHT, KEY_D]:
+			boss_lab_focus = posmod(boss_lab_focus + 1, D.BOSSES.size())
+			_play_sfx("tick", 1.05, -16.0)
+		elif key in [KEY_UP, KEY_W]:
+			boss_lab_focus = maxi(0, boss_lab_focus - 4)
+			_play_sfx("tick", 1.05, -16.0)
+		elif key in [KEY_DOWN, KEY_S]:
+			boss_lab_focus = mini(D.BOSSES.size() - 1, boss_lab_focus + 4)
+			_play_sfx("tick", 1.05, -16.0)
+		elif key == KEY_ENTER or key == KEY_KP_ENTER or key == KEY_SPACE:
+			_start_boss_lab(boss_lab_focus)
+		else:
+			var digits: Array = [KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7]
+			var picked: int = digits.find(key)
+			if picked >= 0:
+				_start_boss_lab(picked)
+		return
+	if boss_lab_active and state == STATE_PLAY:
+		if key == KEY_T and boss_lab_index in [2, 3]:
+			boss_lab_bell_stage = 2 if boss_lab_bell_stage == 1 else 1
+			_start_boss_lab(boss_lab_index)
+			return
+		if key == KEY_R:
+			_start_boss_lab(boss_lab_index)
+			return
+		if key == KEY_ESCAPE:
+			_leave_boss_lab_to_select()
+			return
+	var act: String = _key_action(key)
 	match state:
 		STATE_MENU:
-			if key == KEY_ENTER or key == KEY_KP_ENTER:
-				_read_save_from_title()
+			if key == KEY_UP:
+				_step_menu_focus(-1)
+				title_confirm_new = false
+				_play_sfx("tick", 1.05, -16.0)
+			elif key == KEY_DOWN:
+				_step_menu_focus(1)
+				title_confirm_new = false
+				_play_sfx("tick", 1.05, -16.0)
+			elif act == "confirm" or key == KEY_ENTER or key == KEY_KP_ENTER:
+				_activate_title_item(menu_focus)
 			elif key == KEY_N:
 				_request_new_game()
 			elif key == KEY_O:
-				settings_from = STATE_MENU
-				state = STATE_SETTINGS
+				_open_settings(STATE_MENU)
 		STATE_LOBBY:
 			if lobby_selecting:
-				if key == KEY_A or key == KEY_LEFT:
+				if act == "move_left" or key == KEY_LEFT:
 					_lobby_step(-1)
-				elif key == KEY_D or key == KEY_RIGHT:
+				elif act == "move_right" or key == KEY_RIGHT:
 					_lobby_step(1)
-				elif key == KEY_ENTER or key == KEY_KP_ENTER or key == KEY_SPACE:
+				elif act == "confirm" or act == "dash":
 					_confirm_lobby_actor()
-				elif key == KEY_ESCAPE:
+				elif act == "pause":
 					_save_profile()
 					_go_title()
 			elif lobby_panel == "mirror":
-				if key == KEY_ESCAPE or key == KEY_C:
+				if act == "pause" or act == "stats":
 					lobby_panel = ""
 					lobby_msg = ""
-				elif key == KEY_E:
+				elif act == "interact":
 					_upgrade_selected()
 					_play_sfx("click", 1.0, -5.0)
 			elif lobby_panel == "wardrobe":
-				if key == KEY_ESCAPE or key == KEY_C:
+				if act == "pause" or act == "stats":
 					lobby_panel = ""
 					lobby_msg = ""
+				elif key == KEY_LEFT or act == "move_left":
+					lobby_focus = posmod(lobby_focus - 1, 3)
+					_play_sfx("tick", 1.05, -16.0)
+				elif key == KEY_RIGHT or act == "move_right":
+					lobby_focus = posmod(lobby_focus + 1, 3)
+					_play_sfx("tick", 1.05, -16.0)
+				elif act == "confirm" or act == "interact" or act == "dash" or key in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE]:
+					_select_skill(selected_char, lobby_focus)
 			elif stats_open:
-				if key == KEY_C or key == KEY_ESCAPE:
+				if act == "stats" or act == "pause":
 					stats_open = false
 					_play_sfx("click", 1.08, -6.0)
-			elif key == KEY_C:
+			elif act == "stats":
 				stats_open = true
 				_play_sfx("click", 1.08, -6.0)
-			elif key == KEY_E:
+			elif act == "interact":
 				_lobby_interact()
-			elif key == KEY_ESCAPE:
+			elif act == "pause":
 				_save_profile()
 				_go_title()
-		STATE_SETTINGS:
-			if key == KEY_ESCAPE or key == KEY_ENTER or key == KEY_KP_ENTER:
-				state = settings_from
-				_save_profile()
 		STATE_PLAY:
-			if key == KEY_ESCAPE:
+			if stats_open and act not in ["stats", "pause", "map"] and (key in [KEY_LEFT, KEY_RIGHT] or act in ["move_left", "move_right"]):
+				_stats_set_tab(1 - stats_tab)
+			elif stats_open and act not in ["stats", "pause", "map"] and (key == KEY_UP or act == "move_up"):
+				_stats_step(-1)
+			elif stats_open and act not in ["stats", "pause", "map"] and (key == KEY_DOWN or act == "move_down"):
+				_stats_step(1)
+			elif act == "pause":
 				if map_open:
 					map_open = false
 					input_grace = 0.12
@@ -958,59 +1307,160 @@ func _on_key(key: int) -> void:
 					input_grace = 0.12
 				else:
 					state = STATE_PAUSE
+					pause_focus = 0
 				_play_sfx("click", 0.8, -4.0)
-			elif key == KEY_TAB:
+			elif act == "map":
 				map_open = not map_open
 				stats_open = false
 				if not map_open:
 					input_grace = 0.12
 				_play_sfx("click", 1.06, -6.0)
-			elif key == KEY_C:
+			elif act == "stats":
 				stats_open = not stats_open
+				if stats_open:
+					_stats_set_tab(0)
 				map_open = false
 				input_grace = 0.12
 				_play_sfx("click", 1.08, -6.0)
-			elif key == KEY_SPACE:
+			elif stats_open or map_open:
+				return
+			elif act == "dash":
 				_try_dash()
-			elif key == KEY_E and not map_open and not stats_open and room_i == 0 and not room_active:
+			elif act == "interact" and not map_open and not stats_open and room_i == 0 and not room_active:
 				_try_rest()
-			elif key == KEY_E and portal_active:
+			elif act == "interact" and _can_use_dressing():
+				_open_event_reward()
+			elif act == "interact" and portal_active:
 				_use_portal()
+			elif act == "skill" and not map_open and not stats_open:
+				_use_skill()
 		STATE_CURTAIN:
-			if key == KEY_ENTER or key == KEY_KP_ENTER or key == KEY_SPACE:
+			if act == "confirm" or act == "dash":
 				_advance_floor()
 		STATE_PAUSE:
-			if key == KEY_ESCAPE or key == KEY_ENTER or key == KEY_KP_ENTER:
-				state = STATE_PLAY
-				input_grace = 0.12
+			if act == "pause":
+				_activate_pause_item(0)
+			elif key == KEY_UP:
+				pause_focus = posmod(pause_focus - 1, 4)
+				_play_sfx("tick", 1.05, -16.0)
+			elif key == KEY_DOWN:
+				pause_focus = posmod(pause_focus + 1, 4)
+				_play_sfx("tick", 1.05, -16.0)
+			elif act == "confirm" or key in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE]:
+				_activate_pause_item(pause_focus)
+			elif key == KEY_O:
+				_open_settings(STATE_PAUSE)
 			elif key == KEY_M:
 				_save_run_snapshot()
 				_go_title()
 			elif key == KEY_L:
 				_abandon_to_lobby()
 		STATE_DEAD:
-			if key == KEY_ENTER or key == KEY_KP_ENTER or key == KEY_SPACE:
+			if act == "confirm" or act == "dash":
 				_go_lobby()
-			elif key == KEY_ESCAPE:
+			elif act == "pause":
 				_go_title()
 		STATE_VICTORY:
-			if key == KEY_ENTER or key == KEY_KP_ENTER or key == KEY_SPACE or key == KEY_ESCAPE:
+			if act == "confirm" or act == "pause" or act == "dash":
 				_go_lobby()
+		STATE_REWARD:
+			var option_count: int = reward.get("options", []).size()
+			if option_count <= 0:
+				return
+			if key == KEY_LEFT or key == KEY_UP:
+				reward_focus = posmod(reward_focus - 1, option_count)
+				_play_sfx("tick", 1.05, -16.0)
+			elif key == KEY_RIGHT or key == KEY_DOWN:
+				reward_focus = posmod(reward_focus + 1, option_count)
+				_play_sfx("tick", 1.05, -16.0)
+			elif act == "confirm" or key in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE]:
+				_choose_reward(reward_focus)
+
+
+func _activate_title_item(item: int) -> void:
+	match item:
+		0:
+			_read_save_from_title()
+		1:
+			_request_new_game()
+		2:
+			_open_settings(STATE_MENU)
+		3:
+			boss_lab_open = true
+			boss_lab_focus = 0
+			title_confirm_new = false
+			_play_sfx("click", 1.0, -4.0)
+		4:
+			_save_profile()
+			get_tree().quit()
+		5:
+			_dev_unlock_all()
+
+
+func _step_menu_focus(direction: int) -> void:
+	for _attempt in range(6):
+		menu_focus = posmod(menu_focus + direction, 6)
+		if menu_focus != 0 or FileAccess.file_exists(SAVE_PATH):
+			return
+
+
+func _activate_pause_item(item: int) -> void:
+	match item:
+		0:
+			state = STATE_PLAY
+			input_grace = 0.12
+			_play_sfx("click", 1.0, -4.0)
+		1:
+			_open_settings(STATE_PAUSE)
+		2:
+			_save_run_snapshot()
+			_go_title()
+		3:
+			_abandon_to_lobby()
 
 
 func _on_click(pos: Vector2) -> void:
+	if state == STATE_PLAY and boss_lab_active:
+		if ui.BOSS_LAB_STAGE.has_point(pos) and boss_lab_index in [2, 3]:
+			boss_lab_bell_stage = 2 if boss_lab_bell_stage == 1 else 1
+			_start_boss_lab(boss_lab_index)
+			return
+		if ui.BOSS_LAB_REPLAY.has_point(pos):
+			_start_boss_lab(boss_lab_index)
+			return
+		if ui.BOSS_LAB_HOME.has_point(pos):
+			_leave_boss_lab_to_select()
+			return
 	match state:
 		STATE_MENU:
+			if boss_lab_open:
+				if ui.BOSS_LAB_BACK.has_point(pos):
+					boss_lab_open = false
+					_play_sfx("click", 0.8, -4.0)
+					return
+				for i in range(D.BOSSES.size()):
+					if ui.boss_lab_card_rect(i).has_point(pos):
+						boss_lab_focus = i
+						_start_boss_lab(i)
+						return
+				return
 			if ui.TITLE_CONTINUE.has_point(pos):
+				menu_focus = 0
 				_read_save_from_title()
 			elif ui.TITLE_DEV.has_point(pos):
+				menu_focus = 5
 				_dev_unlock_all()
+			elif ui.TITLE_BOSS_LAB.has_point(pos):
+				menu_focus = 3
+				boss_lab_open = true
+				boss_lab_focus = 0
+				_play_sfx("click", 1.0, -4.0)
 			elif ui.TITLE_NEW.has_point(pos):
+				menu_focus = 1
 				_request_new_game()
 			elif ui.TITLE_SETTINGS.has_point(pos):
-				settings_from = STATE_MENU
-				title_confirm_new = false
-				state = STATE_SETTINGS
+				menu_focus = 2
+				_open_settings(STATE_MENU)
 				_play_sfx("click", 1.0, -4.0)
 			elif ui.TITLE_QUIT.has_point(pos):
 				_save_profile()
@@ -1042,6 +1492,7 @@ func _on_click(pos: Vector2) -> void:
 					return
 				for i in range(D.SKILL_SETS[D.CHARS[selected_char].id].size()):
 					if ui.WARDROBE_OPTION_RECTS[i].has_point(pos):
+						lobby_focus = i
 						_select_skill(selected_char, i)
 						return
 				return
@@ -1060,74 +1511,97 @@ func _on_click(pos: Vector2) -> void:
 				_play_sfx("click", 1.08, -6.0)
 				return
 		STATE_SETTINGS:
-			for i in range(2):
-				var track: Rect2 = ui.setting_slider_rect(i)
-				if track.grow(12.0).has_point(pos):
-					setting_drag = i
-					_set_setting_drag(pos.x)
+			if key_capture_action.is_empty():
+				for tab in range(ui.SETTING_TABS.size()):
+					if (ui.SETTING_TABS[tab] as Rect2).has_point(pos):
+						settings_tab = tab
+						settings_focus = 0
+						_play_sfx("click", 1.06, -8.0)
+						return
+			if settings_tab == 2:
+				if ui.SETTING_BACK.has_point(pos):
+					_close_settings()
+				elif ui.KEYBIND_RESET.has_point(pos):
+					settings_focus = ui.KEYBIND_ACTIONS.size()
+					_reset_keybinds()
+					_play_sfx("click", 1.04, -5.0)
+				else:
+					for i in range(ui.KEYBIND_ACTIONS.size()):
+						if ui.keybind_row_rect(i).has_point(pos):
+							settings_focus = i
+							key_capture_action = String(ui.KEYBIND_ACTIONS[i])
+							_play_sfx("click", 1.08, -6.0)
+							break
+				return
+			if settings_tab == 0:
+				for i in range(2):
+					var track: Rect2 = ui.setting_slider_rect(i)
+					if track.grow(14.0).has_point(pos):
+						settings_focus = i
+						setting_drag = i
+						_set_setting_drag(pos.x)
+						return
+				if ui.SETTING_CONTROL.has_point(pos):
+					settings_focus = 2
+					_setting_adjust(1)
 					return
-			if ui.SETTING_DMGNUM.has_point(pos):
-				profile.settings.damage_numbers = not bool(profile.settings.damage_numbers)
-				_save_profile()
-				_play_sfx("click", 1.08, -5.0)
-			elif ui.SETTING_FULLSCREEN.has_point(pos):
-				profile.settings.fullscreen = not bool(profile.settings.fullscreen)
-				_apply_window_settings()
-				_save_profile()
-				_play_sfx("click", 1.0, -5.0)
-			elif ui.SETTING_SHAKE.has_point(pos):
-				profile.settings.screen_shake = not bool(profile.settings.screen_shake)
-				_save_profile()
-				_play_sfx("click", 1.04, -5.0)
-			elif ui.SETTING_RESOLUTION.has_point(pos):
-				profile.settings.resolution = (int(profile.settings.resolution) + 1) % WINDOW_RESOLUTIONS.size()
-				_apply_window_settings()
-				_save_profile()
-				_play_sfx("click", 1.04, -5.0)
-			elif ui.SETTING_BACK.has_point(pos):
-				state = settings_from
-				_save_profile()
-				_play_sfx("click", 0.95, -5.0)
+			if settings_tab == 1:
+				var buttons: Array = [ui.SETTING_DMGNUM, ui.SETTING_SHAKE, ui.SETTING_FULLSCREEN, ui.SETTING_LANG, ui.SETTING_RESOLUTION]
+				for i in range(buttons.size()):
+					if (buttons[i] as Rect2).has_point(pos):
+						settings_focus = i
+						_setting_adjust(1)
+						return
+			if ui.SETTING_BACK.has_point(pos):
+				settings_focus = _settings_item_count(settings_tab) - 1
+				_close_settings()
 		STATE_REWARD:
 			var options = reward.get("options", [])
 			for i in range(options.size()):
 				if _reward_rect(i).has_point(pos):
+					reward_focus = i
 					_choose_reward(i)
 					return
 		STATE_PLAY:
+			if stats_open:
+				var hit: Dictionary = ui.stats_hit(pos)
+				if hit.has("tab"):
+					_stats_set_tab(int(hit.tab))
+				elif hit.has("focus"):
+					stats_focus = int(hit.focus)
+				elif hit.has("step"):
+					_stats_page_step(int(hit.step))
+				return
 			if room_i == 0 and not room_active and not map_open and not stats_open and ui.REST_BUTTON_RECT.has_point(pos):
 				_try_rest()
 				return
 		STATE_CURTAIN:
-			if CURTAIN_BUTTON_RECT.has_point(pos):
+			if ui.CURTAIN_BUTTON.has_point(pos):
 				_advance_floor()
 		STATE_PAUSE:
-			if PAUSE_RESUME_RECT.has_point(pos):
-				state = STATE_PLAY
-				input_grace = 0.12
-				_play_sfx("click", 1.0, -4.0)
-			elif PAUSE_QUIT_RECT.has_point(pos):
-				_save_run_snapshot()
-				_go_title()
-			elif ui.PAUSE_ABANDON.has_point(pos):
-				_abandon_to_lobby()
+			var pause_buttons: Array = [ui.PAUSE_RESUME, ui.PAUSE_SETTINGS, ui.PAUSE_QUIT, ui.PAUSE_ABANDON]
+			for i in range(pause_buttons.size()):
+				if (pause_buttons[i] as Rect2).has_point(pos):
+					pause_focus = i
+					_activate_pause_item(i)
+					return
 		STATE_DEAD:
-			if DEAD_BUTTON_RECT.has_point(pos):
+			if ui.DEAD_BUTTON.has_point(pos):
 				_go_lobby()
 		STATE_VICTORY:
-			if VICTORY_BUTTON_RECT.has_point(pos) or MENU_START_RECT.has_point(pos):
+			if ui.VICTORY_BUTTON.has_point(pos):
 				_go_lobby()
 
 
 func _move_input() -> Vector2:
 	var mv = Vector2.ZERO
-	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+	if Input.is_key_pressed(_key_of("move_left")) or Input.is_key_pressed(KEY_LEFT):
 		mv.x -= 1.0
-	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+	if Input.is_key_pressed(_key_of("move_right")) or Input.is_key_pressed(KEY_RIGHT):
 		mv.x += 1.0
-	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+	if Input.is_key_pressed(_key_of("move_up")) or Input.is_key_pressed(KEY_UP):
 		mv.y -= 1.0
-	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+	if Input.is_key_pressed(_key_of("move_down")) or Input.is_key_pressed(KEY_DOWN):
 		mv.y += 1.0
 	return mv.normalized() if mv.length_squared() > 0.0 else Vector2.ZERO
 
@@ -1137,6 +1611,13 @@ func _mouse() -> Vector2:
 
 
 func _aim_world() -> Vector2:
+	if _keyboard_only() and not player.is_empty():
+		# Pure keyboard play has no pointer target. Directional skills travel along
+		# the facing set by movement; _clamped_cursor still applies each range cap.
+		var facing: Vector2 = player.get("facing", Vector2.UP)
+		if facing.length_squared() < 0.01:
+			facing = Vector2.UP
+		return player.pos + facing.normalized() * 10000.0
 	# The board is now much larger than the camera. Convert the desktop mouse
 	# from screen space to board space through the real 3D camera.
 	if is_instance_valid(diorama) and diorama.has_method("world_from_screen"):
@@ -1144,17 +1625,14 @@ func _aim_world() -> Vector2:
 	return camera_center + (get_viewport().get_mouse_position() - Vector2(640.0, 360.0))
 
 
-func _menu_index_at(pos: Vector2) -> int:
-	for i in range(3):
-		if _menu_card_rect(i).has_point(pos):
-			return i
-	return -1
-
-
-func _menu_card_rect(i: int) -> Rect2:
-	var total = 3.0 * D.MENU_CARD_W + 2.0 * D.MENU_CARD_GAP
-	var left = (1280.0 - total) * 0.5
-	return Rect2(left + i * (D.MENU_CARD_W + D.MENU_CARD_GAP), D.MENU_CARD_Y, D.MENU_CARD_W, D.MENU_CARD_H)
+func _sync_keyboard_facing() -> void:
+	if not _keyboard_only() or player.is_empty():
+		return
+	# Pure keyboard: the direction held for movement is also the aim. Releasing
+	# every direction keeps the last facing, so J/K still work while standing.
+	var mv: Vector2 = _move_input()
+	if mv.length_squared() > 0.005 and float(player.get("charge_t", 0.0)) <= 0.0 and float(player.get("spark_t", 0.0)) <= 0.0:
+		player.facing = mv.normalized()
 
 
 func _reward_rect(i: int) -> Rect2:
@@ -1172,6 +1650,7 @@ func _clear_transients() -> void:
 	p_bullets.clear()
 	e_bullets.clear()
 	enemy_fx.clear()
+	boss_ultimate.clear()
 	zones.clear()
 	waves.clear()
 	rings.clear()
@@ -1179,16 +1658,92 @@ func _clear_transients() -> void:
 	particles.clear()
 	floaters.clear()
 	flairs.clear()
+	ground_cracks.clear()
+	ground_debris.clear()
 	reward = {}
 	screen_flash = 0.0
 
 
-func _to_menu() -> void:
+func _leave_boss_lab_to_select() -> void:
 	state = STATE_MENU
+	boss_lab_active = false
+	boss_lab_open = true
+	boss_lab_focus = boss_lab_index
+	boss_lab_bell_stage = 1
 	map_open = false
 	stats_open = false
+	title_confirm_new = false
+	player = {}
 	_clear_transients()
 	_play_sfx("click", 0.8, -4.0)
+
+
+func _start_boss_lab(bi: int) -> void:
+	# A compact practice stage. It never writes run progress or the selected
+	# actor; R simply rebuilds the same arena and restarts the boss's ultimate.
+	boss_lab_index = clampi(bi, 0, D.BOSSES.size() - 1)
+	boss_lab_active = true
+	boss_lab_open = false
+	run_loading = 0.0
+	state = STATE_PLAY
+	selected_char = 0
+	floor_i = 0
+	night_i = boss_lab_index
+	room_i = 0
+	room_active = true
+	floor_map = [Vector2i.ZERO]
+	room_graph = {0: []}
+	room_depth = {0: 0}
+	room_visited = {0: true}
+	room_loot = {0: "none"}
+	room_pillars.clear()
+	room_spikes.clear()
+	room_lava.clear()
+	floor_corridors.clear()
+	mini_boss_idx = -1
+	big_boss_idx = 0
+	map_open = false
+	stats_open = false
+	portal_active = false
+	trial_running = false
+	pending_clear_reward = false
+	clear_wait = 0.0
+	stats = {"edge": 0, "guile": 0, "poise": 0}
+	run_stats = {
+		"kills": 0, "attacks": 0, "damage_dealt": 0.0, "time": 0.0,
+		"rooms_cleared": 0, "scrolls": 0, "paths_taken": 0, "hits_taken": 0, "boss_kills": 0, "coins": 0, "camp_heals": 0,
+	}
+	run_seed = int(Time.get_ticks_usec()) % 999983 + 17
+	sim_time = 0.0
+	uid_counter = 0
+	hit_stop = 0.0
+	camera_shake = 0.0
+	hit_chain = 0
+	if is_instance_valid(diorama) and diorama.has_method("_rebuild_stage"):
+		diorama._rebuild_stage(night_i)
+	_clear_transients()
+	player = _make_player(0)
+	player.pos = _room_center(0) + Vector2(0.0, 248.0)
+	player.facing = Vector2.UP
+	player.iframe = 0.35
+	input_grace = 0.18
+	camera_center = _room_center(0) + Vector2(0.0, 62.0)
+	rng.seed = run_seed
+	_add_ring(player.pos, 18.0, 96.0, D.GOLD, 0.42, 3.2)
+	_spawn_boss(false, _room_center(0) + Vector2(0.0, -24.0))
+	var boss: Dictionary = enemies[enemies.size() - 1]
+	boss.spawn_t = 0.0
+	if boss_lab_index == 2:
+		boss.bell_slam_stage = boss_lab_bell_stage - 1
+		boss.hp = float(boss.max_hp) * (0.56 if boss_lab_bell_stage == 1 else 0.30)
+	elif boss_lab_index == 3:
+		boss.hp = float(boss.max_hp) * (0.56 if boss_lab_bell_stage == 1 else 0.30)
+		boss.drowned_next_mode = "waves" if boss_lab_bell_stage == 1 else "vortex"
+		boss.drowned_vortex_done = boss_lab_bell_stage == 2
+	else:
+		boss.hp = float(boss.max_hp) * 0.56
+	_start_boss_ultimate(boss)
+	queue_redraw()
 
 
 func _start_run(ci: int) -> void:
@@ -1205,6 +1760,8 @@ func _start_run(ci: int) -> void:
 
 func _begin_run(ci: int) -> void:
 	selected_char = ci
+	boss_lab_active = false
+	boss_lab_open = false
 	profile.selected = ci
 	profile.run = ""
 	run_reward_claimed = false
@@ -1225,6 +1782,7 @@ func _begin_run(ci: int) -> void:
 	uid_counter = 0
 	run_seed = int(Time.get_ticks_usec()) % 999983 + 17
 	_clear_transients()
+	player = {}
 	player = _make_player(ci)
 	floor_i = 0
 	room_i = 0
@@ -1247,7 +1805,8 @@ func _make_player(ci: int) -> Dictionary:
 		"skill_cd_max": _skill_cd(c), "dash_cd": 0.0, "dash_t": 0.0,
 		"dash_dir": Vector2(0.0, -1.0), "iframe": 0.0, "walk_t": 0.0, "moving": false,
 		"attack_seq": 0, "flash": 0.0, "second_wind": false, "alive": true,
-		"skill_id": _equipped_skill(ci).id, "meta_level": lv,
+		"skill_id": _equipped_skill(ci).id, "skill_slot": int(profile.skills[ci]), "meta_level": lv,
+		"dressing_original_skill_slot": -1,
 		"encore_t": 0.0, "encore_tick": 0.0, "encore_cycle": 0,
 		"charge_t": 0.0, "charge_dir": Vector2.UP, "charge_hit": {},
 		"spark_t": 0.0, "spark_dir": Vector2.UP, "spark_hit": {}, "spark_dmg": 0.0, "spark_fx_t": 0.0,
@@ -1255,11 +1814,13 @@ func _make_player(ci: int) -> Dictionary:
 		"curtain_seq": -1, "curtain_last_uid": -1,
 		"fusillade_t": 0.0, "fusillade_tick": 0.0, "fusillade_aim": Vector2.UP, "fusillade_no": 0, "fusillade_duration": 2.0,
 		"tune_dmg": 1.0, "tune_rate": 1.0, "tune_knock": 1.0,
-		"paths": {}, "rhythm_stack": 0, "rhythm_t": 0.0, "echo_t": 0.0,
+		"paths": {}, "trinkets": [], "rhythm_stack": 0, "rhythm_t": 0.0, "echo_t": 0.0,
 		"guard_cd": 0.0, "dash_mark_hit": {}, "tempest_amp": 0, "tempest_finale": false,
 		"spark_ended": false,
 		"guard_ready": false, "guard_break_seq": 0,
+		"bell_stun_t": 0.0,
 		"silk_slow_t": 0.0,
+		"lava_burn_t": 0.0, "lava_burn_tick": 0.0, "lava_fx_t": 0.0,
 		"jz_cap_cd": 0.0,
 		"twin_volley_seq": -1, "twin_hit_uids": {}, "twin_b0": -1, "twin_b1": -1,
 		"twin_bloom_done": false, "twin_link_left": 0, "twin_reserved": {}, "twin_chain_len": 0,
@@ -1277,6 +1838,15 @@ func _make_player(ci: int) -> Dictionary:
 
 
 func _enter_floor(fi: int) -> void:
+	# A borrowed skill lasts until the next night, including after saving and resuming.
+	var original_slot: int = int(player.get("dressing_original_skill_slot", -1))
+	if fi > floor_i and original_slot >= 0:
+		var ci: int = int(player.char)
+		player.skill_slot = original_slot
+		player.skill_id = String(D.SKILL_SETS[D.CHARS[ci].id][original_slot].id)
+		player.dressing_original_skill_slot = -1
+		player.skill_cd = 0.0
+		player.skill_cd_max = _skill_cd(D.CHARS[ci])
 	floor_i = fi
 	night_i = _night_index_at(floor_i)
 	hit_stop = 0.0
@@ -1297,12 +1867,13 @@ func _enter_floor(fi: int) -> void:
 	_build_room_hazards()
 	_build_floor_corridors()
 	room_visited.clear()
-	player.second_wind = (player.char == 2)
+	player.second_wind = _is_actor("xiang")
 	player.pos = _room_center(0) + Vector2(0.0, 152.0)
 	player.facing = Vector2(0.0, -1.0)
 	player.dash_t = 0.0
 	player.dash_cd = 0.0
 	player.iframe = 0.0
+	player.bell_stun_t = 0.0
 	player.spark_t = 0.0
 	player.tempest_t = 0.0
 	player.tempest_tick = 0.0
@@ -1342,7 +1913,8 @@ func _enter_floor(fi: int) -> void:
 
 
 func _generate_floor_map() -> Array:
-	var layout: Dictionary = D.FLOOR_LAYOUTS[rng.randi_range(0, D.FLOOR_LAYOUTS.size() - 1)]
+	var layouts: Array = D.FOUNDRY_LAYOUTS if night_i == 6 else D.FLOOR_LAYOUTS
+	var layout: Dictionary = layouts[rng.randi_range(0, layouts.size() - 1)]
 	map_name = String(layout.name)
 	var rows: Array = layout.rows
 	var start_cell := Vector2i.ZERO
@@ -1395,11 +1967,32 @@ func _generate_floor_map() -> Array:
 		if i == mini_boss_idx or i == big_boss_idx:
 			# 戏路只由头目战给出：一夜两次选择，三夜共六次，凑不满九幕。
 			room_loot[i] = "path"
-		elif i != 0 and int(room_depth.get(i, 0)) % 3 == 0:
-			# 只有三分之一的普通房间有调音奖励；其余房间清场后直接开门。
-			room_loot[i] = "weapon"
 		else:
 			room_loot[i] = "none"
+	# 每夜四间特殊房：道具间、茶寮、化妆间与排练室。优先放进可选支路，
+	# 让绕远路有回报；支路不够时依次补进普通房。
+	var branches: Array = []
+	var flats: Array = []
+	for i in range(cells.size()):
+		if i == 0 or i == mini_boss_idx or i == big_boss_idx:
+			continue
+		if bool(room_optional.get(i, false)):
+			branches.append(i)
+		else:
+			flats.append(i)
+	for kind in ["trinket", "shop", "event", "trial"]:
+		var special_pool: Array = branches if not branches.is_empty() else flats
+		if special_pool.is_empty():
+			break
+		var pick: int = int(special_pool[rng.randi_range(0, special_pool.size() - 1)])
+		special_pool.erase(pick)
+		room_loot[pick] = String(kind)
+	for i in range(cells.size()):
+		if String(room_loot[i]) != "none":
+			continue
+		# 只有三分之一的普通房间有调音奖励；其余房间清场后直接开门。
+		if i != 0 and int(room_depth.get(i, 0)) % 3 == 0:
+			room_loot[i] = "weapon"
 	return cells
 
 
@@ -1410,6 +2003,7 @@ func _build_room_hazards() -> void:
 	# prop always has meaningful walk-around space instead of hugging a wall.
 	room_pillars.clear()
 	room_spikes.clear()
+	room_lava.clear()
 	var hr = RandomNumberGenerator.new()
 	hr.seed = run_seed + floor_i * 7919 + 313
 	for ri in range(floor_map.size()):
@@ -1464,6 +2058,73 @@ func _build_room_hazards() -> void:
 				plates.append(spike)
 				placed.append(spike)
 			room_spikes[ri] = plates
+	# 熔金歌剧院独有的熔岩地砖：直接改写原 7×7 地板网格里的 2–3 连格，
+	# 不是另摆一个圆形机关。只出现在普通战斗房，避开入口、头目房、后台
+	# 与事件房，也不会生成在柱子或地刺脚下。
+	if night_i == 6:
+		for ri in range(floor_map.size()):
+			if ri == 0 or ri == mini_boss_idx or ri == big_boss_idx:
+				continue
+			if String(room_loot.get(ri, "none")) in ["event", "event_used"]:
+				continue
+			var lr: Rect2 = _room_rect(ri)
+			var lroll: float = hr.randf()
+			var lava_count: int = 1 if lroll < 0.48 else (2 if lroll < 0.80 else 0)
+			if lava_count <= 0:
+				continue
+			var blocked: Array = room_pillars.get(ri, []) + room_spikes.get(ri, [])
+			var used: Dictionary = {}
+			var fields: Array = []
+			for j in range(lava_count):
+				var cells: Array = []
+				var start_cell := Vector2i(-1, -1)
+				for attempt in range(90):
+					var cc: int = hr.randi_range(1, 5)
+					var cr: int = hr.randi_range(1, 5)
+					var key: int = cr * 7 + cc
+					# The middle column and row are the direct lanes from every
+					# possible corridor mouth to the room centre. Lava never enters
+					# this cross, so tiles cannot seal a door or split the room.
+					if used.has(key) or cc == 3 or cr == 3:
+						continue
+					var tr := Rect2(lr.position.x + float(cc) * lr.size.x / 7.0, lr.position.y + float(cr) * lr.size.y / 7.0, lr.size.x / 7.0, lr.size.y / 7.0)
+					if not _lava_tile_blocked(tr, blocked):
+						start_cell = Vector2i(cc, cr)
+						break
+				if start_cell.x < 0:
+					continue
+				cells.append(start_cell)
+				used[start_cell.y * 7 + start_cell.x] = true
+				var target_len: int = hr.randi_range(2, 3)
+				var dirs: Array = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+				var grow_dir: Vector2i = dirs[hr.randi_range(0, dirs.size() - 1)]
+				for grow_i in range(1, target_len):
+					var cur_cell: Vector2i = cells[cells.size() - 1]
+					var next_cell: Vector2i = cur_cell + grow_dir
+					if next_cell.x < 0 or next_cell.x >= 7 or next_cell.y < 0 or next_cell.y >= 7 or used.has(next_cell.y * 7 + next_cell.x):
+						break
+					if next_cell.x == 3 or next_cell.y == 3:
+						break
+					var nr := Rect2(lr.position.x + float(next_cell.x) * lr.size.x / 7.0, lr.position.y + float(next_cell.y) * lr.size.y / 7.0, lr.size.x / 7.0, lr.size.y / 7.0)
+					if _lava_tile_blocked(nr, blocked):
+						break
+					cells.append(next_cell)
+					used[next_cell.y * 7 + next_cell.x] = true
+				var tile_rects: Array = []
+				for cell in cells:
+					tile_rects.append(Rect2(lr.position.x + float(cell.x) * lr.size.x / 7.0, lr.position.y + float(cell.y) * lr.size.y / 7.0, lr.size.x / 7.0, lr.size.y / 7.0))
+				fields.append({"tiles": tile_rects, "phase": hr.randf() * TAU, "seed": hr.randi_range(1, 999999)})
+			room_lava[ri] = fields
+	# Keep the dressing mirror and its interaction area clear of stage hazards.
+	for ri in range(floor_map.size()):
+		if String(room_loot.get(ri, "none")) not in ["event", "event_used"]:
+			continue
+		var center: Vector2 = _room_center(ri)
+		for key in ["room_pillars", "room_spikes"]:
+			var hazards: Array = room_pillars.get(ri, []) if key == "room_pillars" else room_spikes.get(ri, [])
+			for item in hazards.duplicate():
+				if center.distance_to(Vector2(item.pos)) < float(item.radius) + DRESSING_RANGE:
+					hazards.erase(item)
 
 
 func _room_hazard_pos(rr: Rect2, radius: float, placed: Array, hr: RandomNumberGenerator) -> Vector2:
@@ -1503,6 +2164,15 @@ func _room_hazard_pos(rr: Rect2, radius: float, placed: Array, hr: RandomNumberG
 		if ok:
 			return fp
 	return c
+
+
+func _lava_tile_blocked(tile: Rect2, blockers: Array) -> bool:
+	for item in blockers:
+		var bp: Vector2 = item.pos
+		var nearest := Vector2(clampf(bp.x, tile.position.x, tile.end.x), clampf(bp.y, tile.position.y, tile.end.y))
+		if nearest.distance_to(bp) <= float(item.radius) + 26.0:
+			return true
+	return false
 
 
 func _bfs_rooms(source: int, blocked: int = -1) -> Dictionary:
@@ -1570,13 +2240,6 @@ func _walkable(p: Vector2, radius: float = 0.0) -> bool:
 		if Rect2(rect).has_point(p):
 			return true
 	return false
-
-
-func _room_index_at(p: Vector2) -> int:
-	for i in range(floor_map.size()):
-		if _room_rect(i).has_point(p):
-			return i
-	return -1
 
 
 func _walk_rects(radius: float) -> Array:
@@ -1691,20 +2354,6 @@ func _room_links() -> Array:
 	return links
 
 
-func _in_door_zone(dir: Vector2i, p: Vector2) -> bool:
-	var rr: Rect2 = _room_rect(room_i)
-	var c: Vector2 = rr.get_center()
-	var r: float = float(player.get("radius", 15.0))
-	var guard: float = r + 18.0
-	if dir == Vector2i(-1, 0):
-		return p.x <= rr.position.x + guard and absf(p.y - c.y) < 82.0
-	if dir == Vector2i(1, 0):
-		return p.x >= rr.end.x - guard and absf(p.y - c.y) < 82.0
-	if dir == Vector2i(0, -1):
-		return p.y <= rr.position.y + guard and absf(p.x - c.x) < 82.0
-	return p.y >= rr.end.y - guard and absf(p.x - c.x) < 82.0
-
-
 func _door_arrival(travel_dir: Vector2i) -> Vector2:
 	# 相对房间左上角的落点；_enter_room 会再加上本房间的 rect.position。
 	var half: Vector2 = ARENA.size * 0.5
@@ -1715,15 +2364,6 @@ func _door_arrival(travel_dir: Vector2i) -> Vector2:
 	if travel_dir == Vector2i(1, 0):
 		return Vector2(86.0, half.y)
 	return Vector2(ARENA.size.x - 86.0, half.y)
-
-
-func _exit_under_player() -> Dictionary:
-	if room_active or pending_clear_reward or not reward.is_empty():
-		return {}
-	for link in _room_links():
-		if not link.locked and _in_door_zone(link.dir, player.pos):
-			return link
-	return {}
 
 
 func _walked_into_room() -> Dictionary:
@@ -1750,9 +2390,13 @@ func _enter_room(ri: int, travel_dir: Vector2i = Vector2i.ZERO, keep_position: b
 	stats_open = false
 	door_armed = false
 	camp_msg = ""
+	var room_kind: String = String(room_loot.get(ri, "none"))
 	room_active = first_visit and ri != 0
 	pending_clear_reward = false
 	clear_wait = 0.0
+	trial_running = false
+	trial_time_left = 0.0
+	trial_failed = false
 	input_grace = 0.24
 	_clear_transients()
 	if not keep_position:
@@ -1773,16 +2417,26 @@ func _enter_room(ri: int, travel_dir: Vector2i = Vector2i.ZERO, keep_position: b
 	rng.seed = run_seed + floor_i * 997 + room_i * 37 + 11
 	if first_visit and room_active:
 		_spawn_room()
+		if room_kind == "trial":
+			trial_running = true
+			trial_time_left = TRIAL_TIME_LIMIT
 		_add_ring(player.pos, 18.0, 88.0, D.FLOORS[night_i].accent, 0.38, 2.5)
+		# 每间新戏台只生效一次的杂物。
+		player.playbill_ready = true
+		player.mask_ready = true
+		if _has_trinket("candy"):
+			_heal(8.0)
+			_add_ring(player.pos, 8.0, 52.0, D.POISE_COLOR, 0.28, 2.2)
 	_play_sfx("click", 0.82, -8.0)
-
-
 const REST_BASE_COST := 8
-const REST_COST_STEP := 6
+const REST_COST_STEP := 7
 const REST_HEAL_RATIO := 0.35
+const TRIAL_TIME_LIMIT := 20.0
+const DRESSING_RANGE := 76.0
 const ROOM_CLEAR_COINS := 1
 const MINI_CLEAR_COINS := 3
 const BIG_CLEAR_COINS := 5
+const TRINKET_DROP_CHANCE := 0.22
 # Enemy attack recovery. Dash and silk already cost commitment; the other
 # openers end sooner, especially after a sandbag has landed or a mirror dropped.
 const SANDBAG_LEAP_TIME := 0.34
@@ -1794,6 +2448,10 @@ const SILK_HOOK_REST_TIME := 1.15
 const SILK_MISS_REST_TIME := 0.85
 const SPIKE_PUSH_TIME := 0.34
 const SPIKE_PUSH_SPEED := 320.0
+const LAVA_BURN_DURATION := 2.4
+const LAVA_TICK_INTERVAL := 0.55
+const LAVA_TICK_DAMAGE := 3.0
+const LAVA_FX_INTERVAL := 0.11
 
 
 func _rest_pos() -> Vector2:
@@ -1801,7 +2459,20 @@ func _rest_pos() -> Vector2:
 	return _room_center(0) + Vector2(-205.0, 2.0)
 
 
+func _dressing_pos() -> Vector2:
+	return _room_center(room_i)
+
+
+func _can_use_dressing() -> bool:
+	return state == STATE_PLAY and not map_open and not stats_open and not player.is_empty() \
+		and not room_active and not pending_clear_reward and not floor_map.is_empty() \
+		and String(room_loot.get(room_i, "none")) == "event" \
+		and Vector2(player.pos).distance_to(_dressing_pos()) <= DRESSING_RANGE
+
+
 func _rest_cost() -> int:
+	if _has_trinket("teapot") and int(run_stats.get("camp_heals", 0)) == 0:
+		return 0
 	return REST_BASE_COST + REST_COST_STEP * int(run_stats.get("camp_heals", 0))
 
 
@@ -1890,6 +2561,19 @@ func _use_portal() -> void:
 
 # ---------- reward generation ----------
 func _make_reward(kind: String, cleared_room: int) -> void:
+	reward_focus = 0
+	if kind == "trinket":
+		_open_trinket_reward("play")
+		return
+	if kind == "shop":
+		_open_shop_reward()
+		return
+	if kind == "event":
+		_open_event_reward()
+		return
+	if kind == "trial":
+		_open_trinket_reward("play", "排练室", "排练通过，挑一件后台杂物")
+		return
 	var f = D.FLOORS[night_i]
 	var path_options: Array = []
 	if kind != "weapon":
@@ -1949,6 +2633,172 @@ func _make_reward(kind: String, cleared_room: int) -> void:
 	_play_sfx("clear", 1.0, -4.0)
 
 
+func _trinket_offers(count: int) -> Array:
+	# 只抽还没有的杂物，抽满三件为止；三件以内直接给全部剩余。
+	var owned: Array = player.get("trinkets", [])
+	var pool: Array = []
+	for t in D.TRINKETS:
+		if not owned.has(String(t.id)):
+			pool.append(t)
+	var offers: Array = []
+	while offers.size() < count and not pool.is_empty():
+		var idx: int = rng.randi_range(0, pool.size() - 1)
+		offers.append(pool[idx])
+		pool.remove_at(idx)
+	return offers
+
+
+func _open_trinket_reward(after: String, source: String = "道具间", heading: String = "挑一件后台杂物") -> void:
+	reward_focus = 0
+	var options: Array = []
+	for t in _trinket_offers(3):
+		options.append({
+			"kind": "trinket", "trinket_id": String(t.id), "glyph": String(t.glyph),
+			"title": String(t.name), "tag": String(t.tag), "desc": String(t.desc),
+			"stats": "获得后立刻生效  ·  只在本轮演出有效", "color": t.color,
+		})
+	if options.is_empty():
+		# 杂物已经拿全：改成一次武器调音，奖励不会空转。
+		_make_reward("weapon", 0)
+		return
+	reward = {
+		"type": "trinket", "eyebrow": source, "title": heading,
+		"subtitle": "%s  ·  三选一  ·  只在本轮生效" % String(D.CHARS[player.char].name),
+		"options": options, "after": after,
+	}
+	state = STATE_REWARD
+	_play_sfx("clear", 1.0, -4.0)
+
+
+func _open_shop_reward() -> void:
+	reward_focus = 0
+	reward = {
+		"type": "shop", "eyebrow": "茶寮", "title": "落座，喝碗茶",
+		"subtitle": "花彩筹换点东西  ·  只能挑一样",
+		"options": [
+			{"kind": "shop_heal", "glyph": "茶", "title": "一壶浓茶", "tag": "茶寮 · 回复",
+				"desc": "坐下把气喘匀。\n回复已损失生命的 40%。", "stats": "花费 3 彩筹",
+				"cost": 3, "heal_ratio": 0.40, "color": D.POISE_COLOR},
+			{"kind": "shop_trinket", "glyph": "杂", "title": "挑一件杂物", "tag": "茶寮 · 杂物",
+				"desc": "掌柜从柜底翻出三件旧物，\n任你挑一件带走。", "stats": "花费 6 彩筹",
+				"cost": 6, "color": D.GOLD},
+			{"kind": "leave", "glyph": "走", "title": "不买了，赶场", "tag": "茶寮 · 离开",
+				"desc": "把彩筹留给下一壶茶。\n什么都不买，直接离开。", "stats": "不花费彩筹",
+				"color": D.MUTED},
+		],
+		"after": "play",
+	}
+	state = STATE_REWARD
+	_play_sfx("clear", 1.0, -4.0)
+
+
+func _open_event_reward() -> void:
+	reward_focus = 0
+	var options: Array = []
+	var can_path: bool = _has_event_path_offer()
+	var can_swap: bool = not _skill_swap_options().is_empty()
+	if can_path:
+		options.append({"kind": "event_path", "glyph": "戏", "title": "排演一幕戏路", "tag": "化妆间 · 捷径",
+				"desc": "免费排演一幕专属戏路。\n从尚未演满的戏路中选择。", "stats": "免费  ·  戏路推进一幕",
+				"color": D.GOLD})
+	if can_swap:
+		options.append({"kind": "event_skill", "glyph": "换", "title": "换一套技能", "tag": "化妆间 · 换装",
+				"desc": "提前试用另一套主动技能。\n下一夜恢复换装前的技能。", "stats": "不花费彩筹  ·  本夜有效",
+				"color": D.GUILE_COLOR})
+	options.append({"kind": "event_leave", "glyph": "走", "title": "离开化妆间", "tag": "化妆间 · 离开",
+		"desc": "收好戏服，继续赶场。", "stats": "不花费彩筹", "color": D.MUTED})
+	var subtitle := "只挑一条小路带走  ·  也可以空手离场"
+	if not can_path and not can_swap:
+		subtitle = "目前没有可用的选项，可以直接离开"
+	reward = {
+		"type": "event", "eyebrow": "化妆间", "title": "镜前，做个小决定",
+		"subtitle": subtitle, "options": options,
+		"after": "play",
+	}
+	state = STATE_REWARD
+	_play_sfx("clear", 1.0, -4.0)
+
+
+func _has_event_path_offer() -> bool:
+	for p in D.ACTOR_PATHS.get(int(player.char), []):
+		if _path_rank(String(p.id)) < 3:
+			return true
+	return false
+
+
+func _skill_swap_options() -> Array:
+	var ci: int = int(player.char)
+	var sets: Array = D.SKILL_SETS[D.CHARS[ci].id]
+	var current: int = clampi(int(player.get("skill_slot", profile.skills[ci])), 0, sets.size() - 1)
+	var options: Array = []
+	for slot in range(sets.size()):
+		if slot == current:
+			continue
+		var def: Dictionary = sets[slot]
+		var unlock_label: String = "永久已解锁" if int(def.unlock) <= _char_level(ci) else "Lv.%d 永久解锁" % int(def.unlock)
+		options.append({
+			"kind": "skill_swap", "slot": slot, "glyph": "换", "title": String(def.name),
+			"tag": "本夜试用  ·  %s" % unlock_label, "desc": String(def.line),
+			"stats": "替换当前主动技能  ·  冷却 %.1f 秒" % float(def.cd), "color": D.CHARS[ci].accent,
+		})
+	return options
+
+func _open_skill_swap_reward(after: String = "play") -> bool:
+	reward_focus = 0
+	var ci: int = int(player.char)
+	var sets: Array = D.SKILL_SETS[D.CHARS[ci].id]
+	var current: int = clampi(int(player.get("skill_slot", profile.skills[ci])), 0, sets.size() - 1)
+	var options: Array = _skill_swap_options()
+	if options.is_empty():
+		return false
+	options.append({"kind": "event_back", "glyph": "走", "title": "返回化妆间", "tag": "化妆间 · 离开",
+		"desc": "收好戏服，重新选择。", "stats": "不花费彩筹", "color": D.MUTED})
+	reward = {
+		"type": "event", "eyebrow": "化妆间", "title": "挑一套新架势",
+		"subtitle": "本夜试用，下一夜恢复  ·  当前：%s" % String(sets[current].name),
+		"options": options, "after": after,
+	}
+	state = STATE_REWARD
+	_play_sfx("cloth", 1.15, -8.0)
+	return true
+
+
+func _take_trinket(id: String) -> void:
+	var def: Dictionary = D.trinket(id)
+	if def.is_empty():
+		return
+	var owned: Array = player.get("trinkets", [])
+	if not owned.has(id):
+		owned.append(id)
+	player["trinkets"] = owned
+	var col: Color = def.color
+	_add_float(player.pos + Vector2(0.0, -52.0), "获得杂物  ·  " + String(def.name), col, 19, 1.1)
+	_add_ring(player.pos, 16.0, 120.0, col, 0.5, 3.6)
+	_burst(player.pos, col.lightened(0.2), 22, 300.0, 0.66, 3.0)
+	screen_flash = maxf(screen_flash, 0.5)
+	flash_color = col
+	_play_sfx("skill", 1.05, -5.0)
+
+
+func _trinket_spotlight() -> void:
+	# 失灵的追光：闪步落地的聚光一炸，灼伤并短暂眩晕身边的敌人。
+	var at: Vector2 = player.pos
+	var radius: float = 118.0
+	_add_ring(at, 14.0, radius, D.GUILE_COLOR.lightened(0.22), 0.34, 3.6)
+	_add_ring(at, 4.0, radius * 0.62, D.CREAM, 0.26, 2.0)
+	_burst(at, D.GUILE_COLOR.lightened(0.25), 14, 260.0, 0.36, 2.6)
+	screen_flash = maxf(screen_flash, 0.22)
+	flash_color = D.GUILE_COLOR
+	var dmg: float = 16.0 + _weapon_damage(_weapon()) * 0.35
+	for e in enemies.duplicate():
+		if e.dead or e.hp <= 0.0:
+			continue
+		if e.pos.distance_to(at) <= radius + e.radius:
+			if _damage_enemy(e, dmg, D.GUILE_COLOR.lightened(0.2), false, false) > 0.0:
+				_apply_stun(e, 0.3)
+	_play_sfx("tick", 1.2, -8.0)
+
+
 func _choose_reward(index: int) -> void:
 	if state != STATE_REWARD:
 		return
@@ -1978,6 +2828,62 @@ func _choose_reward(index: int) -> void:
 			_apply_path(opt)
 		"scroll":
 			_apply_scroll(opt.stat)
+		"trinket":
+			_take_trinket(String(opt.trinket_id))
+		"shop_heal":
+			var heal_cost: int = int(opt.get("cost", 0))
+			if int(run_stats.get("coins", 0)) < heal_cost:
+				_add_float(player.pos + Vector2(0.0, -50.0), "彩筹不足，还差 %d" % (heal_cost - int(run_stats.get("coins", 0))), D.ROSE, 16, 0.9)
+				_play_sfx("tick", 0.9, -8.0)
+				return
+			run_stats.coins = int(run_stats.get("coins", 0)) - heal_cost
+			_heal((float(player.max_hp) - float(player.hp)) * float(opt.get("heal_ratio", 0.4)))
+			_add_float(player.pos + Vector2(0.0, -50.0), "一壶浓茶", D.POISE_COLOR.lightened(0.15), 17, 0.75)
+			_add_ring(player.pos, 12.0, 76.0, D.POISE_COLOR, 0.36, 2.6)
+			_play_sfx("down", 0.95, -4.0)
+		"shop_trinket":
+			var tr_cost: int = int(opt.get("cost", 0))
+			if int(run_stats.get("coins", 0)) < tr_cost:
+				_add_float(player.pos + Vector2(0.0, -50.0), "彩筹不足，还差 %d" % (tr_cost - int(run_stats.get("coins", 0))), D.ROSE, 16, 0.9)
+				_play_sfx("tick", 0.9, -8.0)
+				return
+			run_stats.coins = int(run_stats.get("coins", 0)) - tr_cost
+			_play_sfx("click", 1.08, -5.0)
+			_open_trinket_reward(after)
+			return
+		"event_path":
+			if not _has_event_path_offer():
+				reward.subtitle = "三条戏路都已演满  ·  改换一套技能吧"
+				_play_sfx("tick", 0.9, -8.0)
+				return
+			room_loot[room_i] = "event_used"
+			_play_sfx("click", 1.08, -5.0)
+			_make_reward("scroll", room_i)
+			return
+		"event_skill":
+			if not _open_skill_swap_reward(after):
+				_play_sfx("tick", 0.9, -8.0)
+			return
+		"event_back":
+			_open_event_reward()
+			return
+		"skill_swap":
+			var ci: int = int(player.char)
+			if int(player.get("dressing_original_skill_slot", -1)) < 0:
+				player.dressing_original_skill_slot = int(player.skill_slot)
+			player.skill_slot = clampi(int(opt.slot), 0, 2)
+			var new_skill: Dictionary = _equipped_skill(ci)
+			player.skill_id = String(new_skill.id)
+			player.skill_cd = 0.0
+			player.skill_cd_max = _skill_cd(D.CHARS[ci])
+			room_loot[room_i] = "event_used"
+			_add_float(player.pos + Vector2(0.0, -46.0), "换装  ·  " + String(new_skill.name), D.CHARS[ci].accent, 18, 1.0)
+			_add_ring(player.pos, 12.0, 82.0, D.CHARS[ci].accent, 0.34, 2.6)
+			_play_sfx("cloth", 1.15, -7.0)
+		"event_leave":
+			_play_sfx("click", 0.95, -5.0)
+		"leave":
+			_play_sfx("click", 0.95, -5.0)
 	reward = {}
 	if after == "curtain" or after == "victory":
 		# Boss defeated, act not necessarily over: a portal appears at the
@@ -2019,6 +2925,26 @@ func _apply_scroll(stat: String) -> void:
 	_play_sfx("down", 1.0, -4.0)
 
 
+## Cast-table lookup by actor id for shared data such as accent colours.
+func _actor_def(id: String) -> Dictionary:
+	for c in D.CHARS:
+		if String(c.id) == id:
+			return c
+	return D.CHARS[0]
+
+
+## Stable identity check for the actor in play. Actor-specific code keys off
+## D.CHARS[i].id instead of a numeric index so the cast table can be reordered
+## or extended without touching combat code.
+func _is_actor(id: String) -> bool:
+	return not player.is_empty() and String(D.CHARS[int(player.char)].id) == id
+
+
+## True while the current run owns this backstage trinket (see D.TRINKETS).
+func _has_trinket(id: String) -> bool:
+	return not player.is_empty() and (player.get("trinkets", []) as Array).has(id)
+
+
 func _path_rank(id: String) -> int:
 	if player.is_empty():
 		return 0
@@ -2049,7 +2975,7 @@ func _add_rhythm(layers: int = 1) -> void:
 
 # ---------- 回刻：三刻回响、时刃余拍、石台与护拍 ----------
 func _huike_mark(e: Dictionary) -> void:
-	if player.is_empty() or int(player.get("char", -1)) != 5 or e.dead or e.hp <= 0.0:
+	if player.is_empty() or not _is_actor("huike") or e.dead or e.hp <= 0.0:
 		return
 	e["hk_marks"] = mini(3, int(e.get("hk_marks", 0)) + 1)
 	e["hk_mark_t"] = 5.0
@@ -2057,7 +2983,7 @@ func _huike_mark(e: Dictionary) -> void:
 		return
 	e["hk_marks"] = 0
 	e["hk_mark_t"] = 0.0
-	var accent: Color = D.CHARS[5].accent
+	var accent: Color = _actor_def("huike").accent
 	var at: Vector2 = e.pos
 	_add_ring(at, 10.0, float(e.radius) + 64.0, D.GUILE_COLOR.lightened(0.16), 0.28, 3.0)
 	_add_ring(at, 4.0, float(e.radius) + 38.0, accent, 0.24, 2.4)
@@ -2075,7 +3001,7 @@ func _huike_mark(e: Dictionary) -> void:
 
 
 func _huike_afterimage() -> void:
-	if player.is_empty() or int(player.get("char", -1)) != 5:
+	if player.is_empty() or not _is_actor("huike"):
 		return
 	var at: Vector2 = player.get("hk_echo_pos", player.pos)
 	var aim: Vector2 = player.get("hk_echo_dir", Vector2.UP)
@@ -2148,7 +3074,7 @@ func _huike_cast_step() -> void:
 	if target.distance_to(from_pos) < 36.0:
 		target = _constrain_player(from_pos + player.facing.normalized() * 230.0)
 	var travel: Vector2 = target - from_pos
-	var col: Color = D.CHARS[5].accent
+	var col: Color = _actor_def("huike").accent
 	player.pos = target
 	player.iframe = maxf(player.iframe, 0.30)
 	player.dash_t = 0.0
@@ -2289,7 +3215,7 @@ func _heavy_echo(e: Dictionary, hit_dmg: float, dir: Vector2) -> void:
 
 func _spark_end_ring() -> void:
 	var at: Vector2 = player.pos
-	var c: Dictionary = D.CHARS[3]
+	var c: Dictionary = _actor_def("jingzhe")
 	var dmg: float = (28.0 + _weapon_damage(_weapon()) * 0.9) * 0.7
 	for e in enemies:
 		if e.dead or e.hp <= 0.0:
@@ -2301,39 +3227,6 @@ func _spark_end_ring() -> void:
 	_add_ring(at, 18.0, 138.0, c.accent, 0.28, 3.4)
 	_flair("thunder_ring", at, 0.0, D.GUILE_COLOR.lightened(0.2), 138.0, 0.3)
 	_burst(at, D.GUILE_COLOR.lightened(0.2), 18, 300.0, 0.4, 2.8)
-
-
-func _tempest_finale() -> void:
-	var at: Vector2 = player.pos
-	var c: Dictionary = D.CHARS[3]
-	var dmg: float = _weapon_damage(_weapon()) * 1.8
-	_flair("thunder_burst", at, 0.0, c.accent, 330.0, 0.6)
-	_flair("thunder_ring", at, 0.0, D.GUILE_COLOR.lightened(0.2), 330.0, 0.48)
-	_add_ring(at, 24.0, 334.0, c.accent, 0.48, 5.0)
-	_burst(at, c.accent, 40, 460.0, 0.65, 3.4)
-	for e in enemies.duplicate():
-		if e.dead or e.hp <= 0.0:
-			continue
-		if e.pos.distance_to(at) <= 330.0 + e.radius:
-			_damage_enemy(e, dmg, c.accent, false, false)
-			if not e.dead and e.hp > 0.0:
-				_apply_storm_mark(e)
-				_apply_stun(e, 0.4)
-	screen_flash = maxf(screen_flash, 0.75)
-	flash_color = D.GUILE_COLOR
-	_play_sfx("boss", 1.15, -11.0)
-
-
-func _finale_bloom(e: Dictionary, hit_dmg: float) -> void:
-	_flair("finale", e.pos, 0.0, D.CHARS[4].accent, 90.0, 0.38)
-	_add_ring(e.pos, 14.0, 78.0, D.CHARS[4].accent, 0.26, 3.2)
-	_burst(e.pos, D.CHARS[4].accent, 18, 300.0, 0.42, 2.6)
-	for other in enemies.duplicate():
-		if other.dead or other.hp <= 0.0 or other.uid == e.uid:
-			continue
-		if other.pos.distance_to(e.pos) <= 70.0 + other.radius:
-			_damage_enemy(other, hit_dmg * 0.5, D.CHARS[4].accent, false, false)
-			_knock(other, (other.pos - e.pos).normalized(), 190.0)
 
 
 func _max_hp_for_stats() -> float:
@@ -2358,7 +3251,10 @@ func _weapon() -> Dictionary:
 
 func _weapon_damage(w: Dictionary) -> float:
 	var meta := 1.0 + 0.03 * float(_char_level(int(player.get("char", selected_char))) - 1)
-	return float(w.damage) * meta * float(player.get("tune_dmg", 1.0))
+	var dmg: float = float(w.damage) * meta * float(player.get("tune_dmg", 1.0))
+	if _has_trinket("ledger"):
+		dmg *= 1.0 + 0.04 * float(mini(5, int(float(run_stats.get("coins", 0)) / 8.0)))
+	return dmg
 
 
 func _weapon_cd(w: Dictionary) -> float:
@@ -2373,7 +3269,10 @@ func _weapon_cd(w: Dictionary) -> float:
 
 
 func _weapon_knock(w: Dictionary) -> float:
-	return float(w.knock) * float(player.get("tune_knock", 1.0))
+	var knock: float = float(w.knock) * float(player.get("tune_knock", 1.0))
+	if _has_trinket("rope"):
+		knock *= 1.25
+	return knock
 
 
 func _weapon_speed(w: Dictionary) -> float:
@@ -2387,7 +3286,7 @@ func _skill_power() -> float:
 func _skill_cd(c: Dictionary) -> float:
 	var ci := int(player.get("char", selected_char))
 	var def: Dictionary = _equipped_skill(ci)
-	return float(def.cd)
+	return float(def.cd) * (0.88 if _has_trinket("stopwatch") else 1.0)
 
 
 func _skill_damage_preview(ci: int, sid: String, lev: int) -> Dictionary:
@@ -2489,7 +3388,8 @@ func _process(delta: float) -> void:
 	# Menus and inspection panels are a held breath: the diorama and every
 	# idle / pulse / floating number behind them stays on the same frame.
 	_sync_bgm()
-	var presentation_held: bool = state in [STATE_PAUSE, STATE_REWARD, STATE_CURTAIN, STATE_DEAD, STATE_VICTORY]
+	_sync_render_budget()
+	var presentation_held: bool = state in [STATE_PAUSE, STATE_SETTINGS, STATE_REWARD, STATE_CURTAIN, STATE_DEAD, STATE_VICTORY]
 	if state == STATE_LOBBY and (stats_open or lobby_panel != ""):
 		presentation_held = true
 	elif state == STATE_PLAY and (stats_open or map_open):
@@ -2521,6 +3421,28 @@ func _process(delta: float) -> void:
 			goal += player.facing * 16.0
 		camera_center = camera_center.lerp(goal, 1.0 - exp(-delta * 7.5))
 	queue_redraw()
+
+
+func _sync_render_budget() -> void:
+	# Keep key-light shadows in normal fights. Dense swarms and heavy effect
+	# bursts temporarily skip only their shadow passes. Restore them only after
+	# the room has genuinely calmed down: flipping the directional-shadow
+	# pipeline every time a combo briefly crosses a threshold caused its own
+	# full-screen hitch, so the release gate is deliberately lopsided.
+	if not is_instance_valid(diorama) or not is_instance_valid(diorama.key_light):
+		return
+	var pressure: float = 0.0
+	if state == STATE_PLAY:
+		pressure = float(enemies.size()) * 2.0 + float(e_bullets.size()) / 6.0 + float(p_bullets.size()) / 12.0 + float(particles.size()) / 24.0 + float(rings.size() + flairs.size() + slashes.size()) / 8.0
+	var next_heavy: bool = render_shadow_heavy
+	if not render_shadow_heavy and pressure >= 24.0:
+		next_heavy = true
+	elif render_shadow_heavy and enemies.size() <= 3 and e_bullets.size() < 24 and p_bullets.size() < 30 and particles.size() < 80 and enemy_fx.size() < 6:
+		next_heavy = false
+	if next_heavy == render_shadow_heavy:
+		return
+	render_shadow_heavy = next_heavy
+	diorama.key_light.shadow_enabled = not render_shadow_heavy
 
 
 func _update_lobby(dt: float) -> void:
@@ -2610,6 +3532,10 @@ func _update_play(dt: float) -> void:
 			_open_room_reward()
 			if state != STATE_PLAY:
 				return
+	if trial_running and room_active:
+		trial_time_left = maxf(0.0, trial_time_left - dt)
+		if trial_time_left <= 0.0:
+			_fail_trial()
 	_update_player(dt)
 	if state != STATE_PLAY:
 		return
@@ -2621,7 +3547,7 @@ func _update_play(dt: float) -> void:
 			player.facing = Vector2(arrived.dir)
 			_enter_room(int(arrived.idx), Vector2i(arrived.dir), true)
 			return
-	_update_room_hazards()
+	_update_room_hazards(dt)
 	if state != STATE_PLAY:
 		return
 	_update_enemies(dt)
@@ -2645,7 +3571,7 @@ func _update_play(dt: float) -> void:
 		_on_room_cleared()
 
 
-func _update_room_hazards() -> void:
+func _update_room_hazards(dt: float = 0.0) -> void:
 	# Hazards stay live after the room is cleared: the floor is still part of
 	# the theatre and a careless step on a spike still hurts.
 	if player.is_empty() or not player.alive:
@@ -2669,6 +3595,106 @@ func _update_room_hazards() -> void:
 							away = _room_center(room_i) - spike.pos
 						player.spike_push = away.normalized()
 						player.spike_push_t = SPIKE_PUSH_TIME
+	if dt > 0.0:
+		_update_lava_burn(dt)
+
+
+func _update_lava_burn(dt: float) -> void:
+	if player.is_empty() or not player.alive:
+		return
+	var inside := false
+	var pr: float = float(player.radius) * 0.18
+	for field in room_lava.get(room_i, []):
+		for tile in field.get("tiles", []):
+			var tr: Rect2 = tile
+			var near := Vector2(clampf(player.pos.x, tr.position.x, tr.end.x), clampf(player.pos.y, tr.position.y, tr.end.y))
+			if near.distance_squared_to(player.pos) <= pr * pr:
+				inside = true
+				break
+		if inside:
+			break
+	if not inside and not boss_ultimate.is_empty() and String(boss_ultimate.get("kind", "")) == "molten_pour":
+		for rec in boss_ultimate.get("data", {}).get("lava_tiles", []):
+			var tr2: Rect2 = rec.tile
+			var near2 := Vector2(clampf(player.pos.x, tr2.position.x, tr2.end.x), clampf(player.pos.y, tr2.position.y, tr2.end.y))
+			if near2.distance_squared_to(player.pos) <= pr * pr:
+				inside = true
+				break
+	var burn: float = float(player.get("lava_burn_t", 0.0))
+	var tick: float = float(player.get("lava_burn_tick", 0.0))
+	var fx_gap: float = float(player.get("lava_fx_t", 0.0))
+	if inside:
+		if burn <= 0.0:
+			# First tick arrives almost immediately; leaving refreshes nothing and
+			# lets the finite burn finish naturally.
+			tick = 0.08
+			_add_float(player.pos + Vector2(0.0, -44.0), "踏入岩浆 · 灼烧", Color("#ffb15a"), 15, 0.68, 28.0)
+		burn = LAVA_BURN_DURATION
+	if burn > 0.0:
+		burn = maxf(0.0, burn - dt)
+		tick -= dt
+		fx_gap -= dt
+		if tick <= 0.0:
+			tick += LAVA_TICK_INTERVAL
+			_apply_lava_burn_tick()
+		if fx_gap <= 0.0 and player.alive:
+			fx_gap = LAVA_FX_INTERVAL
+			if particles.size() < MAX_PARTICLES:
+				var ea: float = fx_rng.randf_range(-2.7, -0.45)
+				particles.append({
+					"pos": player.pos + Vector2(fx_rng.randf_range(-13.0, 13.0), fx_rng.randf_range(-7.0, 8.0)),
+					"vel": Vector2.from_angle(ea) * fx_rng.randf_range(34.0, 86.0),
+					"life": fx_rng.randf_range(0.28, 0.48), "max_life": 0.48,
+					"color": Color("#ffb044") if fx_rng.randf() < 0.65 else Color("#ffe18a"),
+					"size": fx_rng.randf_range(1.8, 3.3), "gravity": -55.0, "drag": 1.35,
+				})
+	else:
+		tick = 0.0
+	player.lava_burn_t = burn
+	player.lava_burn_tick = tick
+	player.lava_fx_t = fx_gap
+
+
+func _apply_lava_burn_tick() -> void:
+	if state != STATE_PLAY or player.is_empty() or not player.alive:
+		return
+	var dmg: float = LAVA_TICK_DAMAGE * _taken_multiplier()
+	if boss_lab_active:
+		player.flash = maxf(float(player.get("flash", 0.0)), 0.16)
+		_add_float(player.pos + Vector2(0.0, -34.0), "试招无敌 · 本应 -%d" % int(round(dmg)), D.GOLD, 15, 0.55, 32.0)
+		return
+	player.hp = maxf(0.0, float(player.hp) - dmg)
+	player.flash = maxf(float(player.get("flash", 0.0)), 0.16)
+	camera_shake = maxf(camera_shake, 0.018)
+	screen_flash = maxf(screen_flash, 0.20)
+	flash_color = Color("#ff8c42")
+	_add_float(player.pos + Vector2(0.0, -34.0 - 10.0 * sin(sim_time * 22.0)), "灼烧 -%d" % int(round(dmg)), Color("#ffb15a"), 15, 0.55, 32.0)
+	_play_sfx("hurt", 1.18, -13.0)
+	if float(player.hp) > 0.0:
+		return
+	if bool(player.get("second_wind", false)):
+		player.hp = 1.0
+		player.second_wind = false
+		player.iframe = 1.2
+		screen_flash = 1.0
+		flash_color = D.GOLD
+		_play_sfx("beat", 0.72, 0.0)
+		_add_float(player.pos + Vector2(0.0, -50.0), "压箱底！", D.GOLD, 24, 1.25)
+		_add_ring(player.pos, 20.0, 185.0, D.GOLD, 0.48, 5.5)
+		_burst(player.pos, D.GOLD, 32, 420.0, 0.7, 3.6)
+		for e in enemies:
+			if e.dead or e.hp <= 0.0:
+				continue
+			if e.pos.distance_to(player.pos) <= 185.0 + e.radius:
+				var away: Vector2 = (e.pos - player.pos).normalized()
+				if away.length_squared() < 0.01:
+					away = Vector2.UP
+				_damage_enemy(e, 36.0, D.GOLD, false, false)
+				_knock(e, away, 560.0)
+				_apply_stun(e, 0.65)
+	else:
+		player.hp = 0.0
+		_player_die()
 
 
 func _cleanup_dead() -> void:
@@ -2680,7 +3706,13 @@ func _cleanup_dead() -> void:
 
 
 func _on_room_cleared() -> void:
+	if boss_lab_active:
+		# Let the killing blow finish resolving, then rebuild the same trial.
+		call_deferred("_start_boss_lab", boss_lab_index)
+		return
 	room_active = false
+	boss_ultimate.clear()
+	trial_running = false
 	run_stats.rooms_cleared += 1
 	# 彩筹只按“清场”结算：普通房 1、小头目 3、场主 5。以前每只小怪都会
 	# 掉一枚，一晚刷几十枚，修整几乎无限。现在每夜总收入约 17–19 枚，
@@ -2690,8 +3722,15 @@ func _on_room_cleared() -> void:
 		coin_gain = MINI_CLEAR_COINS
 	elif room_i == big_boss_idx:
 		coin_gain = BIG_CLEAR_COINS
+	if _has_trinket("stub"):
+		coin_gain += 1
 	run_stats["coins"] = int(run_stats.get("coins", 0)) + coin_gain
 	_add_float(player.pos + Vector2(0.0, -58.0), "+%d 彩筹" % coin_gain, D.GOLD.lightened(0.15), 17, 0.95, 30.0)
+	# 普通房清场后有 22% 概率掉一件后台杂物；用固定局种子与房号掷点，
+	# 不消耗战斗随机数，因此战斗随机序列不会被遗物掉落改变。
+	if room_i != 0 and room_i != mini_boss_idx and room_i != big_boss_idx and String(room_loot.get(room_i, "none")) == "none" and _trinket_drop_roll() < int(round(TRINKET_DROP_CHANCE * 10000.0)):
+		room_loot[room_i] = "trinket"
+		_add_float(player.pos + Vector2(0.0, -82.0), "后台掉出一件杂物！", D.GOLD.lightened(0.18), 17, 0.9, 30.0)
 	var f = D.FLOORS[night_i]
 	# The frozen bullets dissolve into harmless confetti once the last enemy falls.
 	for b in e_bullets:
@@ -2712,17 +3751,39 @@ func _on_room_cleared() -> void:
 	clear_wait = 1.05
 
 
+func _fail_trial() -> void:
+	if not trial_running or not room_active:
+		return
+	trial_running = false
+	trial_time_left = 0.0
+	trial_failed = true
+	room_active = false
+	pending_clear_reward = false
+	clear_wait = 0.0
+	run_stats["trial_failures"] = int(run_stats.get("trial_failures", 0)) + 1
+	_clear_transients()
+	_add_float(player.pos + Vector2(0.0, -58.0), "排练超时  ·  没有杂物", D.ROSE, 19, 1.15)
+	screen_flash = 0.35
+	flash_color = D.ROSE
+	_play_sfx("down", 0.72, -6.0)
+	queue_redraw()
+
+
 func _open_room_reward() -> void:
 	if room_i == mini_boss_idx:
 		_heal(player.max_hp * 0.20)
-		_make_reward("scroll", room_i)
+		_make_reward("boss", room_i)
 	elif room_i == big_boss_idx:
 		_heal(player.max_hp * 0.30)
-		_make_reward("scroll", room_i)
+		_make_reward("boss", room_i)
 	else:
 		var loot: String = String(room_loot.get(room_i, "none"))
-		if loot != "none":
+		if loot != "none" and loot != "event" and loot != "event_used":
 			_make_reward(loot, room_i)
+
+
+func _trinket_drop_roll() -> int:
+	return posmod(hash("%d|%d|%d|trinket_drop" % [run_seed, floor_i, room_i]), 10000)
 
 
 # ---------- spawning ----------
@@ -2804,6 +3865,14 @@ func _pick_spawn_point() -> Vector2:
 				if p.distance_to(hazard.pos) < float(hazard.radius) + 30.0:
 					ok = false
 					break
+			if ok:
+				for field in room_lava.get(room_i, []):
+					for tile in field.get("tiles", []):
+						if (tile as Rect2).grow(20.0).has_point(p):
+							ok = false
+							break
+					if not ok:
+						break
 		if ok:
 			return p
 	return Vector2(rect.position.x + 206.0 + (enemies.size() % 4) * 250.0, rect.position.y + 190.0)
@@ -2920,6 +3989,15 @@ func _spawn_boss(mini: bool, pos: Vector2) -> void:
 	e.phase = fx_rng.randf_range(0.0, TAU)
 	e.spawn_t = 1.25
 	e.attack_t = 1.55
+	e.ultimate_used = false
+	e.ultimate_cd = 0.0
+	e.ultimate_repeat = not mini and night_i == 1
+	e.red_curtain_stage = 0
+	e.bell_slam_stage = 0
+	e.drowned_wave_cd = 0.0
+	e.drowned_vortex_done = false
+	e.drowned_next_mode = "waves"
+	e.hidden = false
 	if e.pattern == "bell":
 		e.attack_t = 1.25
 	elif e.pattern == "lantern":
@@ -2963,6 +4041,10 @@ func _update_enemies(dt: float) -> void:
 		e.touch_cd = max(0.0, e.touch_cd - dt)
 		e.stun_t = max(0.0, e.stun_t - dt)
 		e.slow_t = max(0.0, e.slow_t - dt)
+		if float(e.get("break_t", 0.0)) > 0.0:
+			e.break_t = maxf(0.0, float(e.break_t) - dt)
+			if float(e.break_t) <= 0.0:
+				e.break_vuln = 1.0
 		if e.stitch_t > 0.0:
 			e.stitch_t = max(0.0, e.stitch_t - dt)
 			if e.stitch_t <= 0.0:
@@ -2982,6 +4064,12 @@ func _update_enemies(dt: float) -> void:
 			e.knock = Vector2.ZERO
 		if e.spawn_t > 0.0:
 			e.spawn_t -= dt
+			e.pos = _enemy_clamp(e.pos, e.radius)
+			continue
+		if not boss_ultimate.is_empty() and int(boss_ultimate.get("uid", -1)) == int(e.uid):
+			# Signature skills advance on real time even when the boss is hit by
+			# control effects; otherwise a stun could freeze the whole sequence.
+			_update_boss_ultimate(dt, e)
 			e.pos = _enemy_clamp(e.pos, e.radius)
 			continue
 		if e.stun_t > 0.0:
@@ -3007,8 +4095,8 @@ func _update_enemies(dt: float) -> void:
 		# breathe with the same tempo multiplier.
 		var ai_dt: float = dt * float(D.ENEMY_TEMPO)
 		if e.is_boss:
+			var phase_step: int = 2 if float(e.hp) / maxf(1.0, float(e.max_hp)) < 0.34 else (1 if float(e.hp) / maxf(1.0, float(e.max_hp)) < 0.67 else 0)
 			if not e.boss_mini and e.spawn_t <= 0.0:
-				var phase_step: int = 2 if float(e.hp) / maxf(1.0, float(e.max_hp)) < 0.34 else (1 if float(e.hp) / maxf(1.0, float(e.max_hp)) < 0.67 else 0)
 				while int(e.get("reinforce_i", 0)) < phase_step:
 					e.reinforce_i = int(e.get("reinforce_i", 0)) + 1
 					for rk in D.BOSS_REINFORCE[night_i]:
@@ -3017,7 +4105,44 @@ func _update_enemies(dt: float) -> void:
 					_add_ring(e.pos, 24.0, 145.0, D.FLOORS[night_i].accent, 0.38, 3.6)
 					_add_float(e.pos + Vector2(0.0, -e.radius - 38.0), "加场！", D.GOLD, 19, 0.8)
 					_play_sfx("bell", 1.05, -9.0)
-			_update_boss(e, ai_dt, sp)
+			if not e.boss_mini and night_i == 0:
+				# 红绒大幕 is the act-two / act-three entrance phrase: it does
+				# not repeat on a timer. The first threshold starts the normal
+				# closing; the second starts the faster recapitulation.
+				var red_stage: int = int(e.get("red_curtain_stage", 0))
+				var red_ready: bool = (red_stage == 0 and phase_step >= 1) or (red_stage == 1 and phase_step >= 2)
+				if red_ready and boss_ultimate.is_empty() and e.spawn_t <= 0.0:
+					_start_boss_ultimate(e)
+			elif not e.boss_mini and night_i == 2:
+				# 终场铃: phase two rings one great temple bell; phase three makes
+				# the boss vanish for a five-stroke peal. Each stage fires once.
+				var bell_stage: int = int(e.get("bell_slam_stage", 0))
+				var bell_ready: bool = (bell_stage == 0 and phase_step >= 1) or (bell_stage == 1 and phase_step >= 2)
+				if bell_ready and boss_ultimate.is_empty() and e.spawn_t <= 0.0:
+					_start_boss_ultimate(e)
+			elif not e.boss_mini and night_i == 3:
+				# 深海女伶: phase two adds a repeatable three-wave current.
+				# Phase three spends the once-only tide vortex before returning
+				# to wave casts on cooldown.
+				e.drowned_wave_cd = maxf(0.0, float(e.get("drowned_wave_cd", 0.0)) - dt)
+				if boss_ultimate.is_empty() and e.spawn_t <= 0.0:
+					if phase_step >= 2 and not bool(e.get("drowned_vortex_done", false)):
+						e.drowned_next_mode = "vortex"
+						e.drowned_vortex_done = true
+						_start_boss_ultimate(e)
+					elif phase_step >= 1 and float(e.get("drowned_wave_cd", 0.0)) <= 0.0:
+						e.drowned_next_mode = "waves"
+						_start_boss_ultimate(e)
+			else:
+				if bool(e.get("ultimate_repeat", false)):
+					e.ultimate_cd = maxf(0.0, float(e.get("ultimate_cd", 0.0)) - dt)
+				var ultimate_ready: bool = not bool(e.get("ultimate_used", false)) or (bool(e.get("ultimate_repeat", false)) and float(e.get("ultimate_cd", 0.0)) <= 0.0)
+				if not e.boss_mini and ultimate_ready and boss_ultimate.is_empty() and float(e.hp) / maxf(1.0, float(e.max_hp)) <= 0.58:
+					_start_boss_ultimate(e)
+			if not boss_ultimate.is_empty() and int(boss_ultimate.get("uid", -1)) == int(e.uid):
+				_update_boss_ultimate(dt, e)
+			else:
+				_update_boss(e, ai_dt, sp)
 		else:
 			if String(e.species) in THEMED_AI_SPECIES:
 				# Telegraphed fields age in real seconds, so their brains must too.
@@ -3054,69 +4179,6 @@ func _ai_heckler(e: Dictionary, dt: float, sp: float) -> void:
 	if e.attack_t <= 0.0 and d < 260.0:
 		e.attack_t = 1.7 + e.phase * 0.35
 		_flair("jeer", e.pos, dir.angle(), e.color.lightened(0.22), e.radius * 2.5, 0.3)
-
-
-func _ai_puppet_legacy(e: Dictionary, dt: float, sp: float) -> void:
-	e.attack_t = max(0.0, e.attack_t - dt)
-	var to = player.pos - e.pos
-	var d = maxf(to.length(), 0.001)
-	match e.ai:
-		"chase":
-			if d > 78.0:
-				e.pos += (to / d) * sp * dt
-			if e.attack_t <= 0.0 and d < 315.0 and d > 48.0:
-				e.ai = "prepare"
-				e.ai_t = 0.9
-				e.dir = to / d
-				e.mark_pos = player.pos
-				e.marked = false
-				_add_ring(e.mark_pos, 8.0, 68.0, D.ROSE.lightened(0.16), 0.86, 3.0)
-				_flair("puppet", e.pos, e.dir.angle(), D.ROSE.lightened(0.2), 68.0, 0.82)
-		"prepare":
-			e.ai_t -= dt
-			e.dir = (e.mark_pos - e.pos).normalized()
-			if e.ai_t <= 0.0:
-				e.ai = "dash"
-				e.ai_t = 0.42
-				e.stalled_t = 0.0
-				_flair("puppet", e.pos, e.dir.angle(), D.CREAM, 104.0, 0.3)
-				_add_ring(e.pos, 6.0, 30.0, D.ROSE, 0.18, 2.0)
-				_play_sfx("warn", 1.05, -10.0)
-		"dash":
-			e.pos += e.dir * (750.0 + 25.0 * e.floor) * dt
-			e.ai_t -= dt
-			if e.touch_cd <= 0.0 and e.pos.distance_to(player.pos) <= e.radius + player.radius + 3.0:
-				if _damage_player(e.dash_dmg, e.pos):
-					e.touch_cd = 0.55
-			if e.ai_t <= 0.0:
-				var missed: bool = player.pos.distance_to(e.mark_pos) > 66.0
-				if missed:
-					e.ai = "stalled"
-					e.ai_t = 1.25
-					e.marked = true
-					_add_ring(e.pos, 10.0, 82.0, D.GOLD.lightened(0.15), 0.32, 3.2)
-					_add_float(e.pos + Vector2(0.0, -e.radius - 28.0), "扯线 · 破绽", D.GOLD, 16, 0.85)
-					_play_sfx("tick", 1.3, -10.0)
-				else:
-					e.ai = "recover"
-					e.ai_t = 0.42
-		"recover":
-			e.ai_t -= dt
-			if e.ai_t <= 0.0:
-				e.ai = "chase"
-				e.attack_t = 1.8
-		"stalled":
-			e.ai_t -= dt
-			e.stalled_t = e.ai_t
-			if e.ai_t <= 0.0:
-				e.ai = "chase"
-				e.marked = false
-				e.attack_t = 1.5
-		_:
-			e.ai = "chase"
-	if e.ai in ["chase", "prepare", "stalled", "recover"]:
-		if e.ai != "prepare":
-			e.dir = to / d
 
 
 func _puppet_start_windup(e: Dictionary, dir: Vector2, wind_time: float) -> void:
@@ -3241,590 +4303,6 @@ func _ai_usher(e: Dictionary, dt: float, sp: float) -> void:
 		e.ai = "windup"
 		e.ai_t = 0.44
 		_flair("lantern", e.pos, dir.angle(), e.color.lightened(0.24), 38.0, 0.44)
-
-
-func _ai_new_actor(e: Dictionary, dt: float, sp: float) -> void:
-	# 六种新敌人共用一套短状态机，但读条、位移与命中规则各自独立。
-	var to: Vector2 = player.pos - e.pos
-	var d: float = maxf(to.length(), 0.001)
-	var dir: Vector2 = to / d
-	match String(e.kind):
-		"sandbag":
-			if e.ai == "chase":
-				e.attack_t = maxf(0.0, float(e.attack_t) - dt)
-				e.dir = dir
-				if d > 152.0:
-					e.pos += dir * sp * dt
-				if e.attack_t <= 0.0 and d < 335.0:
-					e.ai = "windup"
-					e.ai_t = 0.78
-					e.dir = dir
-					_flair("jeer", e.pos, dir.angle(), D.ROSE.lightened(0.2), 92.0, 0.78)
-					_play_sfx("warn", 0.9, -12.0)
-			elif e.ai == "windup":
-				e.ai_t -= dt
-				if e.ai_t <= 0.0:
-					e.ai = "swing"
-					e.ai_t = 0.38
-					e.touch_cd = 0.0
-					_add_ring(e.pos, 8.0, e.radius * 2.0, D.GOLD, 0.24, 2.4)
-					_play_sfx("swing", 0.82, -8.0)
-			elif e.ai == "swing":
-				e.pos += e.dir * sp * 2.5 * dt
-				e.ai_t -= dt
-				if e.touch_cd <= 0.0 and _in_cone(player.pos, player.radius, e.pos, e.dir, e.radius + 108.0, 1.18):
-					if _damage_player(e.dash_dmg, e.pos):
-						e.touch_cd = 0.65
-				if e.ai_t <= 0.0:
-					e.ai = "recover"
-					e.ai_t = 0.86
-			else:
-				e.ai_t -= dt
-				if e.ai_t <= 0.0:
-					e.ai = "chase"
-					e.attack_t = 2.15
-		"prompter":
-			e.attack_t = maxf(0.0, float(e.attack_t) - dt)
-			if e.ai == "windup":
-				e.ai_t -= dt
-				if e.ai_t <= 0.0:
-					var shots: int = 2 + (1 if e.floor >= 1 else 0) + (1 if e.floor >= 2 else 0)
-					_fire_fan(e.pos + dir * (e.radius + 5.0), dir.angle(), shots, 0.23, 205.0 + 12.0 * e.floor,
-						e.bullet_dmg, D.CREAM, 6.0, false)
-					_flair("lantern", e.pos, dir.angle(), D.CREAM, 52.0, 0.28)
-					e.ai = "reload"
-					e.ai_t = 0.72
-					e.attack_t = 2.15 - 0.06 * e.floor
-					_play_sfx("tick", 1.14, -11.0)
-				return
-			e.dir = dir
-			if e.ai == "reload":
-				e.ai_t -= dt
-				if e.ai_t <= 0.0:
-					e.ai = "chase"
-				return
-			if d < 215.0:
-				e.pos -= dir * sp * dt
-			elif d > 335.0:
-				e.pos += dir * sp * dt
-			else:
-				var side: float = 1.0 if int(e.phase * 5.0) % 2 == 0 else -1.0
-				e.pos += Vector2(-dir.y, dir.x) * side * sp * 0.50 * dt
-			if e.attack_t <= 0.0 and d < 520.0:
-				e.ai = "windup"
-				e.ai_t = 0.62
-				e.dir = dir
-				_flair("page", e.pos, dir.angle(), D.CREAM, 54.0, 0.62)
-		"mirrorservant":
-			if bool(e.get("is_clone", false)):
-				e.clone_t = float(e.get("clone_t", 4.0)) - dt
-				e.dir = dir
-				if d > 95.0:
-					e.pos += dir * sp * dt
-				if e.clone_t <= 0.0:
-					_kill_enemy(e)
-				return
-			e.mirror_hint_t = maxf(0.0, float(e.get("mirror_hint_t", 0.0)) - dt)
-			if float(e.get("exposed_t", 0.0)) > 0.0:
-				# 倒影全部打碎或自然消散后，侍从本体才露出破绽。
-				e.exposed_t = maxf(0.0, float(e.get("exposed_t", 0.0)) - dt)
-				e.ai = "exposed"
-				e.ai_t = float(e.exposed_t)
-				if e.exposed_t <= 0.0:
-					e.ai = "chase"
-					e.attack_t = 1.5
-				return
-			if e.ai == "charge":
-				e.ai_t -= dt
-				if e.ai_t <= 0.0:
-					var clones: int = 0
-					for o in enemies:
-						if not o.dead and bool(o.get("is_clone", false)):
-							clones += 1
-					if clones < 2:
-						var across: Vector2 = player.pos + (player.pos - e.pos) * 0.82
-						across = _arena_clamp(across, e.radius * 0.82 + 14.0)
-						var c = _spawn_enemy("mirrorservant", across)
-						c.is_clone = true
-						c.ai = "mirror_clone"
-						c.clone_t = 4.0 + rng.randf_range(0.0, 0.5)
-						c.max_hp = 22.0 + 7.0 * floor_i
-						c.hp = c.max_hp
-						c.contact_dmg = e.dash_dmg
-						c.speed = e.speed * 1.42
-						c.radius = e.radius * 0.78
-						c.spawn_t = 0.30
-						c.attack_t = 999.0
-						_burst(across, D.GUILE_COLOR.lightened(0.25), 16, 240.0, 0.32, 2.6)
-						_add_ring(across, 10.0, 68.0, D.GUILE_COLOR.lightened(0.18), 0.3, 2.6)
-						_add_float(e.pos + Vector2(0.0, -e.radius - 28.0), "镜像登台", D.GUILE_COLOR.lightened(0.2), 16, 0.62)
-					e.ai = "recover"
-					e.ai_t = 0.6
-					e.attack_t = 3.0
-				return
-			e.attack_t = maxf(0.0, float(e.attack_t) - dt)
-			if e.ai == "recover":
-				e.ai_t -= dt
-				if e.ai_t <= 0.0:
-					e.ai = "chase"
-				return
-			e.dir = dir
-			if d > 248.0:
-				e.pos += dir * sp * dt
-			elif d < 145.0:
-				e.pos -= dir * sp * dt
-			if e.attack_t <= 0.0 and d < 470.0:
-				e.ai = "charge"
-				e.ai_t = 0.82
-				e.dir = dir
-				_flair("thunder_ring", e.pos, 0.0, D.GUILE_COLOR, e.radius * 2.0, 0.62)
-		"silkpull":
-			if e.ai == "chase":
-				e.attack_t = maxf(0.0, float(e.attack_t) - dt)
-				e.dir = dir
-				if d > 186.0:
-					e.pos += dir * sp * dt
-				if e.attack_t <= 0.0 and d < 440.0:
-					e.ai = "rise"
-					e.ai_t = 0.34
-					e.land_pos = _arena_clamp(player.pos, float(e.radius) + 8.0)
-					_add_ring(e.land_pos, 6.0, 68.0, D.GUILE_COLOR.lightened(0.1), 0.86, 3.0)
-					_play_sfx("thread", 1.22, -11.0)
-			elif e.ai == "rise":
-				e.ai_t -= dt
-				if e.ai_t <= 0.0:
-					e.ai = "drop"
-					e.ai_t = 0.48
-			elif e.ai == "drop":
-				e.ai_t -= dt
-				var t: float = clampf(1.0 - float(e.ai_t) / 0.48, 0.0, 1.0)
-				e.pos = e.pos.lerp(e.land_pos, t)
-				if e.ai_t <= 0.0:
-					e.pos = e.land_pos
-					_burst(e.land_pos, D.GUILE_COLOR.lightened(0.2), 18, 280.0, 0.38, 2.8)
-					_add_ring(e.land_pos, 12.0, 82.0, D.GUILE_COLOR.lightened(0.12), 0.28, 3.4)
-					if player.pos.distance_to(e.land_pos) <= 69.0 + float(player.radius):
-						_damage_player(e.dash_dmg, e.land_pos)
-					zones.append({
-						"kind": "silk", "pos": e.land_pos, "radius": 68.0, "life": 2.2, "max_life": 2.2,
-						"tick": 0.25, "tick_rate": 0.42, "spin": 0.0, "power": 3.8 + 1.2 * floor_i,
-						"color": D.GUILE_COLOR.lightened(0.05),
-					})
-					_play_sfx("thread", 0.86, -7.0)
-					e.ai = "rest"
-					e.ai_t = 0.95
-			elif e.ai == "rest":
-				e.ai_t -= dt
-				if e.ai_t <= 0.0:
-					e.ai = "chase"
-					e.attack_t = 2.25
-		"alarm":
-			e.attack_t = maxf(0.0, float(e.attack_t) - dt)
-			if e.ai == "windup":
-				e.ai_t -= dt
-				if e.ai_t <= 0.0:
-					for k in range(3):
-						var a: float = dir.angle() + (float(k) - 1.0) * 0.82
-						_enemy_bullet(e.pos + Vector2.from_angle(a) * (e.radius + 4.0), Vector2.from_angle(a) * 92.0,
-							e.bullet_dmg, 8.0, D.GOLD, false)
-						var hb = e_bullets[e_bullets.size() - 1]
-						hb.homing = true
-						hb.home_t = 0.82
-						hb.speed = 265.0
-					_flair("bell", e.pos, dir.angle(), D.GOLD.lightened(0.2), 64.0, 0.34)
-					e.ai = "chase"
-					e.attack_t = 2.15
-					_play_sfx("bell", 1.38, -10.0)
-				return
-			e.dir = dir
-			if d > 108.0:
-				e.pos += dir * sp * dt
-			if e.attack_t <= 0.0 and d < 310.0:
-				e.ai = "windup"
-				e.ai_t = 0.38
-				e.dir = dir
-				_add_ring(e.pos, 6.0, 36.0, D.GOLD, 0.42, 2.4)
-		"dancer":
-			if e.ai == "spin":
-				e.ai_t -= dt
-				if e.ai_t <= 0.0:
-					e.ai = "dance_dash"
-					e.ai_t = 0.36
-					e.dir = dir
-					e.touch_cd = 0.0
-					_add_ring(e.pos, 6.0, 30.0, D.ROSE.lightened(0.1), 0.22, 2.0)
-					_play_sfx("warn", 1.1, -10.0)
-			elif e.ai == "dance_dash":
-				e.pos += e.dir * sp * 4.7 * dt
-				e.ai_t -= dt
-				e.dash_tick = float(e.get("dash_tick", 0.0)) - dt
-				if e.dash_tick <= 0.0:
-					e.dash_tick = 0.055
-					_add_ring(e.pos, e.radius * 0.64, e.radius * 1.55, D.ROSE.lightened(0.12), 0.22, 2.2)
-				if e.touch_cd <= 0.0 and e.pos.distance_to(player.pos) <= e.radius + player.radius + 3.0:
-					if _damage_player(e.dash_dmg, e.pos):
-						e.touch_cd = 0.5
-				if e.ai_t <= 0.0:
-					var land_at: Vector2 = _arena_clamp(e.pos, float(e.radius) + 4.0)
-					e.pos = land_at
-					zones.append({
-						"kind": "confetti", "pos": land_at, "radius": 94.0, "life": 1.45, "max_life": 1.45,
-						"tick": 0.0, "tick_rate": 0.32, "spin": 0.0, "triggered": false,
-						"rain_rank": 0, "color": D.ROSE.lightened(0.18),
-						"slow": 0.28, "dmg": 5.0 + 1.2 * float(floor_i), "hostile": true, "clear_cap": 0,
-					})
-					_burst(land_at, D.ROSE.lightened(0.2), 20, 300.0, 0.42, 2.8)
-					_add_ring(land_at, 12.0, 108.0, D.ROSE.lightened(0.18), 0.32, 3.4)
-					_play_sfx("swing", 0.78, -8.0)
-					e.ai = "recover"
-					e.ai_t = 0.55
-			elif e.ai == "recover":
-				e.ai_t -= dt
-				if e.ai_t <= 0.0:
-					e.ai = "chase"
-					e.attack_t = 2.35
-			else:
-				e.attack_t = maxf(0.0, float(e.attack_t) - dt)
-				e.dir = dir
-				if d > 64.0:
-					e.pos += dir * sp * dt
-				if e.attack_t <= 0.0 and d < 375.0:
-					e.ai = "spin"
-					e.ai_t = 0.35
-					e.dir = dir
-					_flair("page", e.pos, dir.angle(), D.ROSE.lightened(0.18), 58.0, 0.35)
-
-
-func _ai_feature_actor_legacy(e: Dictionary, dt: float, sp: float) -> void:
-	# The six specialty enemies use readable, bounded state machines. Each
-	# counter-play is explicit: leave the circle, guard-side, break the page
-	# shield, dash through the thread, interrupt the fuse, or step behind.
-	var to: Vector2 = player.pos - e.pos
-	var d: float = maxf(to.length(), 0.001)
-	var dir: Vector2 = to / d
-	var kind: String = String(e.kind)
-	if kind == "sandbag":
-		match String(e.ai):
-			"track":
-				e.dir = dir
-				e.attack_t = maxf(0.0, float(e.attack_t) - dt)
-				if d > 112.0:
-					e.pos += dir * sp * dt
-				if e.attack_t <= 0.0 and d < 345.0:
-					e.ai = "mark"
-					e.ai_t = 0.75
-					e.mark_pos = e.pos
-					e.slam_hit = false
-					_add_ring(e.pos, 18.0, 128.0, D.ROSE.lightened(0.18), 0.75, 3.4)
-					_add_float(e.pos + Vector2(0.0, -e.radius - 30.0), "落锤！", D.GOLD.lightened(0.12), 16, 0.66)
-					_play_sfx("warn", 0.86, -11.0)
-			"mark":
-				e.ai_t -= dt
-				if e.ai_t <= 0.0:
-					e.ai = "slam"
-					e.ai_t = 0.38
-					e.slam_hit = false
-					e.touch_cd = 0.0
-					_add_ring(e.pos, 20.0, 132.0, D.GOLD.lightened(0.18), 0.26, 4.0)
-					_play_sfx("swing", 0.72, -6.0)
-			"slam":
-				e.ai_t -= dt
-				if not bool(e.get("slam_hit", false)):
-					e.slam_hit = true
-					if player.pos.distance_to(e.pos) <= 128.0:
-						_damage_player(e.dash_dmg, e.pos)
-					_burst(e.pos, D.GOLD, 18, 280.0, 0.38, 2.8)
-					camera_shake = maxf(camera_shake, 0.035)
-				if e.ai_t <= 0.0:
-					e.ai = "lift"
-					e.ai_t = 0.82
-			"lift":
-				e.ai_t -= dt
-				if e.ai_t <= 0.0:
-					e.ai = "track"
-					e.attack_t = maxf(1.55, 2.35 - 0.12 * float(e.ai_tier))
-			_:
-				e.ai = "track"
-	elif kind == "dancer":
-		match String(e.ai):
-			"glide":
-				e.dir = dir
-				e.dormant = false
-				e.attack_t = maxf(0.0, float(e.attack_t) - dt)
-				if d > 126.0:
-					e.pos += dir * sp * dt
-				if e.attack_t <= 0.0:
-					e.ai = "warning"
-					e.ai_t = 0.68
-					e.dir = dir
-					_play_sfx("warn", 1.02, -11.0)
-			"warning":
-				e.ai_t -= dt
-				if e.ai_t <= 0.0:
-					e.ai = "whirl"
-					e.ai_t = 0.48
-					e.whirl_hit = false
-					_add_ring(e.pos, 12.0, 104.0, D.ROSE.lightened(0.15), 0.42, 3.0)
-					_play_sfx("swing", 0.96, -9.0)
-			"whirl":
-				e.ai_t -= dt
-				if not bool(e.get("whirl_hit", false)) and player.pos.distance_to(e.pos) <= 96.0:
-					if _damage_player(e.dash_dmg, e.pos):
-						e.whirl_hit = true
-						player.dancer_slow_t = maxf(float(player.get("dancer_slow_t", 0.0)), 0.80)
-						_add_float(player.pos + Vector2(0.0, -34.0), "慢了半拍", D.ROSE.lightened(0.15), 16, 0.68, 30.0)
-						_add_ring(player.pos, 18.0, 76.0, D.ROSE, 0.25, 2.4)
-				if e.ai_t <= 0.0:
-					e.ai = "recover"
-					e.ai_t = 1.5
-					e.dormant = true
-			"recover":
-				e.ai_t -= dt
-				if e.ai_t <= 0.0:
-					e.ai = "glide"
-					e.dormant = false
-					e.attack_t = maxf(1.9, 2.65 - 0.14 * float(e.ai_tier))
-			_:
-				e.ai = "glide"
-	elif kind == "prompter":
-		e.shield_cd = maxf(0.0, float(e.get("shield_cd", 0.0)) - dt)
-		e.dir = dir
-		var linked: Dictionary = {}
-		var shield_owner: int = int(e.get("shield_uid", -1))
-		if shield_owner >= 0:
-			for o in enemies:
-				if o.uid == shield_owner and not o.dead and o.hp > 0.0 and float(o.get("paper_shield", 0.0)) > 0.0:
-					linked = o
-					break
-			if linked.is_empty():
-				e.shield_uid = -1
-		if String(e.ai) == "focus":
-			e.ai_t -= dt
-			if not linked.is_empty():
-				e.dir = (linked.pos - e.pos).normalized()
-			if e.ai_t <= 0.0:
-				var target: Dictionary = {}
-				for o in enemies:
-					if o.uid == int(e.get("shield_target_uid", -1)) and not o.dead and o.hp > 0.0 and o.uid != e.uid:
-						target = o
-						break
-				if not target.is_empty():
-					var paper_amount: float = float(target.max_hp) * 0.25
-					target.paper_shield = maxf(float(target.get("paper_shield", 0.0)), paper_amount)
-					e.shield_uid = target.uid
-					_add_ring(target.pos, 8.0, float(target.radius) + 44.0, D.CREAM, 0.32, 3.0)
-					_burst(target.pos, D.CREAM, 12, 190.0, 0.4, 2.4)
-					_add_float(target.pos + Vector2(0.0, -float(target.radius) - 34.0), "纸页护盾", D.CREAM, 16, 0.72, 28.0)
-					_play_sfx("tick", 1.24, -12.0)
-				e.ai = "chase"
-				e.shield_cd = 2.4
-			return
-		if String(e.ai) == "paper":
-			e.ai_t -= dt
-			if e.ai_t <= 0.0:
-				_enemy_bullet(e.pos + e.dir * (e.radius + 5.0), e.dir * 168.0, e.bullet_dmg * 0.9, 5.5, D.CREAM, false)
-				_add_ring(e.pos, 5.0, 30.0, D.CREAM, 0.2, 2.0)
-				_play_sfx("tick", 1.18, -13.0)
-				e.ai = "chase"
-				e.shield_cd = 2.1
-			return
-		if d < 230.0:
-			e.pos -= dir * sp * dt
-		elif d > 395.0:
-			e.pos += dir * sp * dt
-		else:
-			var side: float = 1.0 if int(e.phase * 5.0) % 2 == 0 else -1.0
-			e.pos += Vector2(-dir.y, dir.x) * side * sp * 0.54 * dt
-		if e.shield_cd <= 0.0 and linked.is_empty():
-			var best: Dictionary = {}
-			for o in enemies:
-				if o.dead or o.hp <= 0.0 or o.uid == e.uid or bool(o.get("dormant", false)):
-					continue
-				if best.is_empty() or float(o.max_hp) > float(best.max_hp):
-					best = o
-			if not best.is_empty():
-				e.ai = "focus"
-				e.ai_t = 0.42
-				e.shield_target_uid = best.uid
-				e.dir = (best.pos - e.pos).normalized()
-				_add_ring(e.pos, 6.0, 32.0, D.CREAM, 0.3, 2.2)
-				_play_sfx("tick", 0.9, -14.0)
-			elif d < 610.0:
-				e.ai = "paper"
-				e.ai_t = 0.36
-				e.dir = dir
-				_add_ring(e.pos, 4.0, 28.0, D.CREAM, 0.28, 1.8)
-	elif kind == "mirrorservant":
-		e.guard_ping = maxf(0.0, float(e.get("guard_ping", 0.0)) - dt)
-		match String(e.ai):
-			"open":
-				e.ai_t -= dt
-				e.dir = dir
-				if d > 148.0:
-					e.pos += dir * sp * 0.6 * dt
-				if e.ai_t <= 0.0:
-					e.ai = "guard"
-					e.ai_t = 3.0
-					e.guard_dir = dir
-					e.dir = dir
-					e.guard_ping = 0.3
-					_add_float(e.pos + Vector2(0.0, -e.radius - 30.0), "照见你了", D.GUILE_COLOR.lightened(0.22), 16, 0.65, 28.0)
-					_play_sfx("tick", 0.94, -12.0)
-			"guard":
-				e.ai_t -= dt
-				e.dir = e.guard_dir
-				if e.ai_t <= 0.0:
-					e.ai = "lowered"
-					e.ai_t = 1.4
-					_add_float(e.pos + Vector2(0.0, -e.radius - 28.0), "收盾 · 换气", D.CREAM, 16, 0.66, 26.0)
-					_add_ring(e.pos, 12.0, 60.0, D.GUILE_COLOR.lightened(0.14), 0.26, 2.4)
-			"lowered":
-				e.ai_t -= dt
-				e.dir = dir
-				if d > 128.0:
-					e.pos += dir * sp * dt
-				if e.ai_t <= 0.0:
-					e.ai = "guard"
-					e.ai_t = 3.0
-					e.guard_dir = dir
-					e.dir = dir
-					e.guard_ping = 0.3
-					_play_sfx("tick", 0.98, -13.0)
-			_:
-				e.ai = "open"
-				e.ai_t = 0.75
-	elif kind == "silkpull":
-		match String(e.ai):
-			"seek":
-				e.dir = dir
-				e.attack_t = maxf(0.0, float(e.attack_t) - dt)
-				if d > 334.0:
-					e.pos += dir * sp * 0.82 * dt
-				elif d < 258.0:
-					e.pos -= dir * sp * 0.72 * dt
-				else:
-					var drift: float = 1.0 if int(e.phase * 3.0) % 2 == 0 else -1.0
-					e.pos += Vector2(-dir.y, dir.x) * drift * sp * 0.24 * dt
-				if e.attack_t <= 0.0 and d >= 250.0 and d <= 380.0:
-					e.ai = "aim"
-					e.ai_t = 0.70
-					e.hook_dir = dir
-					e.hook_max = 410.0
-					e.hook_len = 0.0
-					e.dir = dir
-					_play_sfx("thread", 1.18, -11.0)
-			"aim":
-				e.ai_t -= dt
-				if e.ai_t <= 0.0:
-					e.ai = "hook"
-					e.hook_len = float(e.radius) + 4.0
-					e.hook_hit = false
-					_play_sfx("thread", 1.36, -9.0)
-			"hook":
-				var old_len: float = float(e.hook_len)
-				var new_len: float = minf(old_len + 980.0 * dt, float(e.get("hook_max", 410.0)))
-				var hdir: Vector2 = e.hook_dir
-				var steps: int = maxi(1, int(ceil(maxf(new_len - old_len, 0.01) / 8.0)))
-				var end_len: float = new_len
-				var hit_player: bool = false
-				var stopped: bool = false
-				for k in range(1, steps + 1):
-					var idx: float = float(k) / float(steps)
-					var probe_len: float = lerpf(old_len, new_len, idx)
-					var probe: Vector2 = e.pos + hdir * probe_len
-					if not _room_rect(room_i).grow(-4.0).has_point(probe):
-						end_len = probe_len
-						stopped = true
-						break
-					for pillar in room_pillars.get(room_i, []):
-						if probe.distance_to(pillar.pos) < float(pillar.radius) + 4.0:
-							stopped = true
-							break
-					if stopped:
-						end_len = probe_len
-						break
-					if not hit_player and probe.distance_to(player.pos) <= float(player.radius) + 6.0:
-						if _damage_player(e.bullet_dmg * 0.9, e.pos):
-							hit_player = true
-							end_len = probe_len
-							break
-				e.hook_len = end_len
-				if hit_player:
-					var pull: Vector2 = e.pos - player.pos
-					if pull.length_squared() > 0.01:
-						player.pos = _constrain_player(player.pos + pull.normalized() * 128.0)
-					e.touch_cd = maxf(e.touch_cd, 0.45)
-					e.hook_hit = true
-					e.ai = "rest"
-					e.ai_t = 1.5
-					_add_ring(player.pos, 10.0, 58.0, D.GUILE_COLOR.lightened(0.18), 0.25, 2.4)
-					_add_float(player.pos + Vector2(0.0, -34.0), "被牵了一步", D.GUILE_COLOR.lightened(0.15), 16, 0.7, 28.0)
-					_play_sfx("thread", 0.74, -7.0)
-				elif stopped or new_len >= float(e.get("hook_max", 410.0)) - 0.01:
-					e.ai = "rest"
-					e.ai_t = 1.5
-					_add_float(e.pos + Vector2(0.0, -e.radius - 28.0), "空钩 · 垂下歇气", D.CREAM, 15, 0.72, 26.0)
-					_burst(e.pos + hdir * end_len, D.GUILE_COLOR.lightened(0.2), 8, 130.0, 0.3, 2.2)
-			"rest":
-				e.ai_t -= dt
-				e.dir = e.hook_dir if e.get("hook_dir", Vector2.ZERO).length_squared() > 0.01 else dir
-				if e.ai_t <= 0.0:
-					e.ai = "seek"
-					e.attack_t = maxf(2.0, 2.55 - 0.12 * float(e.ai_tier))
-			_:
-				e.ai = "seek"
-	elif kind == "alarm":
-		match String(e.ai):
-			"chase":
-				e.dir = dir
-				e.dormant = false
-				e.attack_t = maxf(0.0, float(e.attack_t) - dt)
-				if d < 185.0:
-					e.pos -= dir * sp * dt
-				elif d > 290.0:
-					e.pos += dir * sp * dt
-				if e.attack_t <= 0.0 and d < 360.0:
-					e.ai = "fuse"
-					e.ai_t = 1.6
-					e.dir = dir
-					_add_ring(e.pos, 34.0, 112.0, D.GOLD.lightened(0.12), 0.44, 2.0)
-					_add_float(e.pos + Vector2(0.0, -e.radius - 30.0), "响铃 · 快打断", D.GOLD.lightened(0.16), 16, 0.72, 28.0)
-					_play_sfx("warn", 1.0, -10.0)
-			"fuse":
-				e.ai_t -= dt
-				if e.ai_t <= 0.0:
-					for k in range(3):
-						_add_ring(e.pos, 20.0, 112.0 + float(k) * 10.0, D.GOLD.lightened(0.15), 0.32 + float(k) * 0.03, 3.4)
-					_burst(e.pos, D.GOLD, 28, 360.0, 0.5, 3.2)
-					screen_flash = maxf(screen_flash, 0.35)
-					flash_color = D.GOLD
-					camera_shake = maxf(camera_shake, 0.075)
-					_play_sfx("bell", 0.66, 0.0)
-					if player.pos.distance_to(e.pos) <= 112.0:
-						_damage_player(e.bullet_dmg * 1.15, e.pos)
-					for o in enemies.duplicate():
-						if o.uid == e.uid or o.dead or o.hp <= 0.0:
-							continue
-						if o.pos.distance_to(e.pos) <= 112.0 + float(o.radius) * 0.4:
-							_damage_enemy(o, e.bullet_dmg * 0.95, D.GOLD, false, false, e.pos)
-							_knock(o, (o.pos - e.pos).normalized(), 170.0)
-					e.ai = "broken"
-					e.ai_t = 4.0
-					e.dormant = true
-					e.attack_t = 0.0
-			"broken":
-				e.ai_t -= dt
-				if e.ai_t <= 0.0:
-					e.ai = "chase"
-					e.dormant = false
-					e.attack_t = maxf(2.2, 2.95 - 0.14 * float(e.ai_tier))
-					_add_ring(e.pos, 12.0, 74.0, D.GOLD.lightened(0.14), 0.28, 2.6)
-					_burst(e.pos, D.GOLD, 10, 180.0, 0.36, 2.4)
-					_play_sfx("tick", 1.3, -12.0)
-			_:
-				e.ai = "chase"
-	else:
-		e.ai = "chase"
 
 
 func _ai_feature_actor(e: Dictionary, dt: float, sp: float) -> void:
@@ -4201,6 +4679,238 @@ func _ai_feature_actor(e: Dictionary, dt: float, sp: float) -> void:
 		e.ai = "chase"
 
 
+func _update_forge_boss(e: Dictionary, dt: float, sp: float, dist: float, ang: float, ratio: float) -> void:
+	var f = D.FLOORS[night_i]
+	var big: bool = String(e.pattern) == "forge_boss"
+	var phase: int = (3 if ratio < 0.30 else (2 if ratio < 0.62 else 1)) if big else 1
+	if phase > int(e.phase_i):
+		e.phase_i = phase
+		# Interrupt the old action cleanly so a form change never leaves a boss
+		# visually airborne or committed to a previous lunge.
+		e.mode = 0
+		e.mode_t = 0.0
+		e.air_h = 0.0
+		e.dormant = false
+		e.knock = Vector2.ZERO
+		e.attack_t = 0.58
+		_add_ring(e.pos, 30.0, 215.0 + 26.0 * float(phase), f.accent2, 0.58, 5.0)
+		_add_ring(e.pos, 18.0, 162.0, f.accent, 0.42, 3.2)
+		_burst(e.pos, f.accent2, 24 + phase * 4, 360.0, 0.68, 3.4)
+		_enemy_fx_add("ring_gap", e.pos, 0.10, 0.58, 0.12, 0.0, f.accent2,
+			{"r0": 34.0, "r1": 280.0 + phase * 24.0, "thick": 22.0, "gap": 1.45,
+			"gap0": ang, "spin": 0.0, "look": "furnace_ring"})
+		_add_float(e.pos + Vector2(0.0, -e.radius - 48.0), "炉门全开！" if phase >= 3 else "炉温上升！", f.accent2, 21, 0.95)
+		screen_flash = maxf(screen_flash, 0.55)
+		flash_color = f.accent2
+		camera_shake = maxf(camera_shake, 0.10)
+		_play_sfx("boss", 0.82, -4.0)
+	# Each melee action has a locked wind-up, committed active frames and a
+	# longer recovery. The recovery is the player's punish window.
+	var mode: int = int(e.get("mode", 0))
+	if int(e.get("forge_mode_prev", -1)) != mode:
+		e.forge_mode_prev = mode
+		e.forge_mode_max = maxf(float(e.get("mode_t", 0.01)), 0.01)
+	if mode != 0:
+		e.mode_t = float(e.mode_t) - dt
+		match mode:
+			1:
+				# Locked wind-up before a short lunge.
+				e.dir = Vector2.from_angle(float(e.lock_ang))
+				e.air_h = 0.0
+				if float(e.mode_t) <= 0.0:
+					e.mode = 2
+					e.mode_t = float(e.get("forge_active", 0.24))
+					e.mode_dur = e.mode_t
+					e.dormant = false
+					_play_sfx("beat", 0.76 if big else 0.92, -5.0)
+					camera_shake = maxf(camera_shake, 0.055 if big else 0.035)
+			2:
+				var dur: float = maxf(float(e.get("mode_dur", 0.24)), 0.01)
+				var prog: float = clampf(1.0 - float(e.mode_t) / dur, 0.0, 1.0)
+				var from_pos: Vector2 = e.get("forge_from", e.pos)
+				var to_pos: Vector2 = e.get("forge_to", e.pos)
+				e.pos = from_pos.lerp(to_pos, smoothstep(0.0, 1.0, prog))
+				e.air_h = 0.0
+				if float(e.mode_t) <= 0.0:
+					e.pos = to_pos
+					e.mode = 3
+					e.mode_t = float(e.get("forge_recover", 0.52))
+					e.dormant = true
+			3:
+				e.air_h = 0.0
+				if float(e.mode_t) <= 0.0:
+					e.mode = 0
+					e.dormant = false
+					e.attack_t = float(e.get("forge_wait", 0.64))
+			4:
+				# Leap wind-up. The target is locked to the ground marker so late
+				# steering cannot silently move the hit circle away from it.
+				var mark: Vector2 = e.get("forge_impact", e.pos)
+				var leap_dir: Vector2 = mark - e.pos
+				if leap_dir.length_squared() > 1.0:
+					leap_dir = leap_dir.normalized()
+					var from_ang: float = float(e.lock_ang)
+					var steer: float = clampf(dt * (3.4 if big else 4.0), 0.0, 0.22)
+					e.lock_ang = from_ang + angle_difference(from_ang, leap_dir.angle()) * steer
+					e.dir = Vector2.from_angle(e.lock_ang)
+				if float(e.mode_t) <= 0.0:
+					var land_dir: Vector2 = Vector2.from_angle(e.lock_ang)
+					e.mode = 5
+					e.mode_t = 0.24
+					e.mode_dur = 0.24
+					e.forge_from = e.pos
+					e.forge_to = _arena_clamp(mark - land_dir * (82.0 if big else 58.0), e.radius)
+					e.dormant = false
+			5:
+				var jump_dur: float = maxf(float(e.get("mode_dur", 0.24)), 0.01)
+				var jp: float = clampf(1.0 - float(e.mode_t) / jump_dur, 0.0, 1.0)
+				var jf: Vector2 = e.get("forge_from", e.pos)
+				var jt: Vector2 = e.get("forge_to", e.pos)
+				e.pos = jf.lerp(jt, smoothstep(0.0, 1.0, jp))
+				e.air_h = sin(jp * PI) * (0.64 if big else 0.46)
+				if float(e.mode_t) <= 0.0:
+					e.pos = jt
+					e.air_h = 0.0
+					var impact: Vector2 = e.get("forge_impact", e.pos)
+					if big:
+						var escape_ang: float = (player.pos - impact).angle()
+						_enemy_fx_add("ring_gap", impact, 0.18, 0.70, 0.16, float(e.bullet_dmg) * 0.86, f.accent2,
+							{"r0": 40.0, "r1": 264.0 + phase * 26.0, "thick": 30.0, "gap": 1.36,
+							"gap0": escape_ang, "spin": 0.0, "look": "furnace_ring"})
+						_add_ring(impact, 22.0, 154.0, f.accent, 0.34, 4.2)
+					else:
+						_enemy_fx_add("cross", impact, 0.16, 0.20, 0.22, float(e.bullet_dmg) * 0.92, f.accent,
+							{"ang": float(e.lock_ang) + PI * 0.25, "arms": 4, "length": 236.0,
+							"halfwidth": 22.0, "look": "forge_hammer"})
+						_add_ring(impact, 18.0, 104.0, f.accent2, 0.30, 3.6)
+					_burst(impact, f.accent2, 18, 310.0, 0.46, 3.0)
+					camera_shake = maxf(camera_shake, 0.12 if big else 0.075)
+					_play_sfx("hit", 0.68 if big else 0.84, -3.0)
+					e.mode = 3
+					e.mode_t = float(e.get("forge_recover", 0.62))
+					e.dormant = true
+			6, 7:
+				if float(e.mode_t) <= 0.0:
+					e.mode = 3
+					e.mode_t = float(e.get("forge_recover", 0.58))
+					e.dormant = true
+		return
+	# Between attacks the boss circles at its own preferred melee spacing.
+	var max_gap: float = 292.0 if big else 214.0
+	var min_gap: float = 168.0 if big else 112.0
+	if dist > max_gap:
+		e.pos += Vector2.from_angle(ang) * sp * dt
+	elif dist < min_gap:
+		e.pos -= Vector2.from_angle(ang) * sp * (0.58 if big else 0.74) * dt
+	e.attack_t -= dt
+	if e.attack_t > 0.0:
+		return
+	e.pattern_i += 1
+	var seq: int = int(e.pattern_i) - 1
+	if not big:
+		match seq % 3:
+			0:
+				# 铜锤横扫：先横扫再踏步追近，收招时停在锤头一侧。
+				e.lock_ang = ang
+				var dir0: Vector2 = Vector2.from_angle(ang)
+				_enemy_fx_add("sector", e.pos, 0.62, 0.24, 0.22, e.bullet_dmg, f.accent,
+					{"ang": ang, "half": 0.55, "r0": 30.0, "r1": 232.0, "sweep": 1.02, "look": "foreman_sweep", "follow_uid": int(e.uid)})
+				e.mode = 1
+				e.mode_t = 0.62
+				e.forge_from = e.pos
+				e.forge_to = _arena_clamp(e.pos + dir0 * 116.0, e.radius)
+				e.forge_active = 0.24
+				e.forge_recover = 0.54
+				e.forge_wait = 0.48 if ratio < 0.5 else 0.72
+				e.dormant = true
+			1:
+				# 炉砧坠击：圆点落锤后留下十字裂缝，先逼退再封走位。
+				var impact0: Vector2 = _arena_clamp(player.pos, e.radius + 10.0)
+				_enemy_fx_add("circle", impact0, 0.78, 0.18, 0.26, e.bullet_dmg, f.accent,
+					{"radius": 72.0, "look": "forge_mini"})
+				e.mode = 4
+				e.mode_t = 0.78
+				e.forge_impact = impact0
+				e.lock_ang = ang
+				e.forge_recover = 0.58
+				e.forge_wait = 0.48 if ratio < 0.5 else 0.72
+				e.dormant = true
+			2:
+				# 拖锤突刺：细长预警对应一次更远的直线冲锋。
+				e.lock_ang = ang
+				var dir2: Vector2 = Vector2.from_angle(ang)
+				_enemy_fx_add("sector", e.pos, 0.70, 0.20, 0.24, e.bullet_dmg, f.accent,
+					{"ang": ang, "half": 0.30, "r0": 32.0, "r1": 294.0, "sweep": 0.0, "look": "foreman_thrust", "follow_uid": int(e.uid)})
+				e.mode = 1
+				e.mode_t = 0.70
+				e.forge_from = e.pos
+				e.forge_to = _arena_clamp(e.pos + dir2 * 188.0, e.radius)
+				e.forge_active = 0.20
+				e.forge_recover = 0.62
+				e.forge_wait = 0.54 if ratio < 0.5 else 0.78
+				e.dormant = true
+	else:
+		var order: Array = [0, 1, 3] if phase == 1 else ([0, 1, 2, 3] if phase == 2 else [1, 0, 2, 1, 3, 2])
+		var kit: int = int(order[seq % order.size()])
+		match kit:
+			0:
+				# 熔金大回斩：较慢但覆盖极宽，必须提前绕背或闪出弧线。
+				e.lock_ang = ang
+				var dirw: Vector2 = Vector2.from_angle(ang)
+				var w_wind: float = 0.88 - 0.05 * float(phase - 1)
+				var w_sweep: float = 1.58 + 0.18 * float(phase - 1)
+				var w_reach: float = 308.0 + 10.0 * float(phase)
+				_enemy_fx_add("sector", e.pos, w_wind, 0.38 + 0.02 * float(phase - 1), 0.26, e.bullet_dmg, f.accent,
+					{"ang": ang, "half": 0.58 + 0.025 * float(phase - 1), "r0": 38.0, "r1": w_reach,
+					"sweep": w_sweep, "look": "molten_cleave", "follow_uid": int(e.uid)})
+				e.mode = 1
+				e.mode_t = w_wind
+				e.forge_from = e.pos
+				e.forge_to = _arena_clamp(e.pos + dirw * (132.0 + 28.0 * float(phase)), e.radius)
+				e.forge_active = 0.38 + 0.02 * float(phase - 1)
+				e.forge_recover = 0.68 - 0.05 * float(phase - 1)
+				e.forge_wait = 0.62 - 0.08 * float(phase - 1)
+				e.dormant = true
+			1:
+				# 炉心坠击：跳向锁定落点，再用带缺口的环形震波追击。
+				var impact1: Vector2 = _arena_clamp(player.pos, e.radius + 12.0)
+				var wind1: float = 0.96 - 0.06 * float(phase - 1)
+				_enemy_fx_add("circle", impact1, wind1, 0.20, 0.30, float(e.bullet_dmg) * 1.08, f.accent,
+					{"radius": 78.0 + 12.0 * float(phase - 1), "look": "forge_vent"})
+				e.mode = 4
+				e.mode_t = wind1
+				e.forge_impact = impact1
+				e.lock_ang = ang
+				e.forge_recover = 0.72 - 0.05 * float(phase - 1)
+				e.forge_wait = 0.58 - 0.08 * float(phase - 1)
+				e.dormant = true
+			2:
+				# 双排炉口：把玩家两侧变成延迟喷发区，逼他决定纵向还是横向走位。
+				var center: Vector2 = player.pos
+				var side: Vector2 = Vector2.from_angle(ang + PI * 0.5) * (112.0 + 12.0 * float(phase - 2))
+				var vent_wind: float = 0.88 - 0.05 * float(phase - 2)
+				for p in [center - side, center + side]:
+					_enemy_fx_add("circle", _arena_clamp(p, 40.0), vent_wind, 0.24, 0.28, float(e.bullet_dmg) * 0.92, f.accent,
+						{"radius": 62.0 + 6.0 * float(phase - 2), "look": "forge_vent"})
+				e.mode = 6
+				e.mode_t = vent_wind
+				e.forge_recover = 0.60 - 0.05 * float(phase - 2)
+				e.forge_wait = 0.52 - 0.08 * float(phase - 2)
+				e.dormant = true
+			3:
+				# 炉膛排气：扩散环朝玩家方向留缺口，读得懂缺口就能穿过去。
+				var exp_wind: float = 0.90 - 0.04 * float(phase - 1)
+				_enemy_fx_add("ring_gap", e.pos, exp_wind, 0.82, 0.12, e.bullet_dmg, f.accent2,
+					{"r0": 42.0, "r1": 318.0 + 18.0 * float(phase), "thick": 28.0,
+					"gap": 1.25, "gap0": ang, "spin": 0.0, "look": "furnace_ring"})
+				e.mode = 7
+				e.mode_t = exp_wind
+				e.forge_recover = 0.64 - 0.05 * float(phase - 1)
+				e.forge_wait = 0.56 - 0.08 * float(phase - 1)
+				e.dormant = true
+	_play_sfx("warn", 0.73, -7.0)
+
+
 func _update_boss(e: Dictionary, dt: float, sp: float) -> void:
 	var f = D.FLOORS[night_i]
 	var to = player.pos - e.pos
@@ -4209,6 +4919,9 @@ func _update_boss(e: Dictionary, dt: float, sp: float) -> void:
 	var ratio = e.hp / e.max_hp
 	var shape = true
 	e.dir = to / dist
+	if String(e.pattern) in ["forge_mini", "forge_boss"]:
+		_update_forge_boss(e, dt, sp, dist, ang, ratio)
+		return
 	match e.pattern:
 		"bell":
 			e.attack_t -= dt
@@ -4399,6 +5112,794 @@ func _update_boss(e: Dictionary, dt: float, sp: float) -> void:
 					e.attack_t = 1.6 - 0.12 * want_phase
 
 
+func _start_boss_ultimate(e: Dictionary) -> void:
+	var ni: int = clampi(night_i, 0, BOSS_ULTIMATES.size() - 1)
+	var kind: String = BOSS_ULTIMATES[ni]
+	var rect: Rect2 = _room_rect(room_i)
+	var c: Vector2 = rect.get_center()
+	var data: Dictionary = {}
+	var intro := 1.0
+	var duration := 5.0
+	var hint_override := ""
+	match kind:
+		"red_curtain":
+			var red_stage: int = clampi(int(e.get("red_curtain_stage", 0)) + 1, 1, 2)
+			var close_time: float = 5.0 if red_stage == 1 else 3.6
+			intro = 0.8
+			duration = intro + close_time + 0.65
+			var hook_inset_x: float = rect.size.x * 0.27
+			var hook_top_y: float = rect.position.y + rect.size.y * 0.37
+			var hook_bottom_y: float = rect.position.y + rect.size.y * 0.68
+			var hook_nodes: Array = [
+				{"id": "red_left_top", "pos": Vector2(rect.position.x + hook_inset_x, hook_top_y), "side": "left", "radius": 40.0, "active": true, "broken": false},
+				{"id": "red_left_bottom", "pos": Vector2(rect.position.x + hook_inset_x, hook_bottom_y), "side": "left", "radius": 40.0, "active": true, "broken": false},
+				{"id": "red_right_top", "pos": Vector2(rect.end.x - hook_inset_x, hook_top_y), "side": "right", "radius": 40.0, "active": true, "broken": false},
+				{"id": "red_right_bottom", "pos": Vector2(rect.end.x - hook_inset_x, hook_bottom_y), "side": "right", "radius": 40.0, "active": true, "broken": false},
+			]
+			data = {
+				"stage": red_stage, "intro": intro, "close_time": close_time,
+				"nodes": hook_nodes, "interactions": 0,
+				"secured": false, "secured_p": 1.0, "close_done": false, "started": false,
+			}
+			e.red_curtain_stage = red_stage
+		"four_choirs":
+			var choir_stage: int = 2 if float(e.hp) / maxf(float(e.max_hp), 1.0) >= 0.34 else 3
+			intro = 0.75
+			duration = 5.80 if choir_stage == 2 else 6.40
+			var choir_colors: Array = [Color("#ffad66"), Color("#72d7d1"), Color("#ef7da5"), Color("#b79bff")]
+			var choir_forms: Array = []
+			if choir_stage == 2:
+				choir_forms = [
+					{"role": "lead", "pos": c + Vector2(-155.0, -128.0), "radius": 32.0, "speed": 100.0, "color": choir_colors[0]},
+					{"role": "flank", "pos": c + Vector2(230.0, 280.0), "radius": 32.0, "speed": 112.0, "color": choir_colors[1]},
+				]
+			else:
+				var four_offsets: Array = [Vector2(-148.0, -122.0), Vector2(148.0, -122.0), Vector2(176.0, 92.0), Vector2(-176.0, 92.0)]
+				for fi4 in range(4):
+					choir_forms.append({"role": "voice", "pos": c + (four_offsets[fi4] as Vector2), "radius": 24.0, "speed": 72.0, "color": choir_colors[fi4]})
+			data = {
+				"stage": choir_stage, "center": c, "forms": choir_forms, "colors": choir_colors,
+				"bullet_damage": maxf(5.0, float(e.bullet_dmg) * (0.50 if choir_stage == 2 else 0.43)),
+				"fired": {}, "fire_flash": {}, "laser_hit": false,
+				"nodes": [], "interactions": 0,
+			}
+			if choir_stage == 2:
+				data["lead_fire_times"] = [1.25, 2.65, 4.05]
+				data["flank_fire_times"] = [1.57, 2.97, 4.37]
+				data["fan_count"] = 5
+				data["fan_spread"] = 0.17
+				data["shot_speed"] = 175.0
+				data["shot_radius"] = 7.0
+			else:
+				var choir_times: Array = []
+				for round_i in range(2):
+					var row: Array = []
+					for fi3 in range(4):
+						row.append((1.20 if round_i == 0 else 2.32) + float(fi3) * 0.16)
+					choir_times.append(row)
+				data["round_times"] = choir_times
+				data["fan_count"] = 4
+				data["fan_spread"] = 0.16
+				data["shot_speed"] = 170.0
+				data["shot_radius"] = 6.5
+				data["converge_start"] = 3.05
+				data["converge_end"] = 3.70
+				data["converge_from"] = []
+				data["converge_cleared"] = false
+				data["converge_offsets"] = [Vector2(-27.0, -16.0), Vector2(27.0, -16.0), Vector2(27.0, 16.0), Vector2(-27.0, 16.0)]
+				data["laser_start"] = 4.25
+				data["laser_end"] = 5.50
+				data["laser_turn_speed"] = 0.85
+				data["laser_damage"] = 16.0
+				data["laser_half_width"] = 30.0
+				data["aim_angle"] = 0.0
+				data["aim_locked"] = false
+				data["laser_angle"] = 0.0
+				data["laser_started"] = false
+		"zero_bell":
+			var bell_stage: int = clampi(int(e.get("bell_slam_stage", 0)) + 1, 1, 2)
+			var bells: Array = []
+			if bell_stage == 1:
+				intro = 0.75
+				duration = 3.35
+				bells = [{"idx": 0, "pos": player.pos, "spawn_t": 0.0, "track_until": 0.90, "lock_until": 1.20, "impact_t": 1.48, "vanish_t": 2.45, "radius": 82.0, "damage": 18.0, "stun": 0.75, "knock": 26.0, "track_speed": 150.0, "impacted": false, "locked_sfx": false, "seed": run_seed + 811}]
+				hint_override = "钟影会慢慢跟着你；红圈锁定时立刻离开大钟落点"
+			else:
+				intro = 0.55
+				duration = 5.10
+				var peal_delay: float = 0.72
+				for bi5 in range(5):
+					var spawn_t: float = 0.55 + float(bi5) * peal_delay
+					var impact_t: float = spawn_t + peal_delay
+					bells.append({"idx": bi5, "pos": player.pos + Vector2.from_angle(float(bi5) * 1.37) * 10.0, "spawn_t": spawn_t, "track_until": spawn_t + 0.32, "lock_until": spawn_t + 0.50, "impact_t": impact_t, "vanish_t": impact_t + 0.88, "radius": 74.0, "damage": 15.0, "stun": 0.38, "knock": 16.0, "track_speed": 170.0, "impacted": false, "locked_sfx": false, "seed": run_seed + 911 + bi5 * 37})
+				hint_override = "终场铃退场后连砸五口大钟；避开红圈，别被钟声定住"
+			data = {"stage": bell_stage, "bells": bells, "impact_count": 0, "nodes": [], "interactions": 0}
+			e.bell_slam_stage = bell_stage
+		"drowned_cyclone":
+			var diva_mode: String = String(e.get("drowned_next_mode", "waves"))
+			if diva_mode == "waves":
+				intro = 0.35
+				duration = 3.90
+				var diva_waves: Array = []
+				var start_angle: float = (player.pos - e.pos).angle()
+				for wi in range(3):
+					var spawn_t2: float = 0.35 + float(wi) * 0.60
+					diva_waves.append({
+						"idx": wi, "origin": e.pos, "angle": start_angle,
+						"spawn_t": spawn_t2, "launch_t": spawn_t2 + 0.50,
+						"vanish_t": spawn_t2 + 0.50 + 1.48,
+						"radius": 80.0, "radius_max": 720.0, "speed": 460.0,
+						"thickness": 72.0, "half_angle": 0.62, "damage": 12.0,
+						"knock": 30.0, "launched": false, "hit": false,
+					})
+				data = {"mode": "waves", "origin": e.pos, "waves": diva_waves, "nodes": [], "interactions": 0}
+				hint_override = "洋流三连发：水纹会追着你预警，锁定后立刻横向离开扇面"
+			else:
+				intro = 0.45
+				duration = 5.60
+				e.pos = c
+				var anchor_angles: Array = [PI / 12.0, PI * 7.0 / 12.0, PI * 13.0 / 12.0]
+				var coral_nodes: Array = []
+				for ci in range(3):
+					var ca: float = float(anchor_angles[ci])
+					coral_nodes.append({
+						"id": "coral_anchor_%d" % ci, "pos": c + Vector2.from_angle(ca) * 325.0,
+						"radius": 42.0, "active": true, "broken": false,
+						"broken_at": -1.0, "index": ci,
+					})
+				data = {
+					"mode": "vortex", "center": c, "impact_t": 4.85,
+					"pull_start": 0.65, "base_pull_min": 70.0, "base_pull_max": 150.0,
+					"final_radius": 150.0, "final_damage": 22.0, "final_knock": 52.0,
+					"nodes": coral_nodes, "interactions": 0,
+					"anchors_cleared": false, "final_done": false,
+				}
+				hint_override = "躲开螺旋吸力，打碎三处珊瑚锚；三锚尽断则涡心不会爆炸"
+		"four_masks":
+			intro = 0.45
+			duration = 4.30
+			data = {"center": c, "positions": [c + Vector2(0.0, -178.0), c + Vector2(178.0, 0.0), c + Vector2(0.0, 178.0), c + Vector2(-178.0, 0.0)], "true_i": posmod(int(e.uid) + ni * 3, 4), "seen_attack": int(player.attack_seq), "found": false, "fired": {}, "fake": {}}
+			e.air_h = -8.0
+		"paper_moon_bloom":
+			intro = 1.0
+			duration = 4.85
+			data = {"center": c, "rotation": 0.0, "target": 0.0, "step": 0, "step_len": 0.90, "final_done": false, "sector_stamp": -1}
+		"molten_pour":
+			intro = 1.2
+			duration = 6.45
+			data = {"center": c, "pour": e.pos + Vector2(0.0, 34.0), "angle": (player.pos - e.pos).angle(), "visited": {}, "lava_tiles": [], "next_key": 0, "pulse_done": false}
+	boss_ultimate = {"kind": kind, "name": BOSS_ULTIMATE_NAMES[ni], "hint": hint_override if hint_override != "" else BOSS_ULTIMATE_HINTS[ni], "uid": int(e.uid), "elapsed": 0.0, "intro": intro, "duration": duration, "data": data}
+	e.ultimate_used = true
+	e.dormant = true
+	e.hidden = kind in ["red_curtain", "four_choirs"] or (kind == "zero_bell" and int(data.get("stage", 1)) == 2)
+	e.knock = Vector2.ZERO
+	e.air_h = -8.0 if kind == "four_masks" else 0.0
+	e.attack_t = 99.0
+	_add_ring(e.pos, 24.0, 250.0, D.FLOORS[ni].accent2, 0.62, 5.5)
+	_burst(e.pos, D.FLOORS[ni].accent2.lightened(0.15), 24, 330.0, 0.72, 3.2)
+	screen_flash = maxf(screen_flash, 0.72)
+	flash_color = D.FLOORS[ni].accent2
+	camera_shake = maxf(camera_shake, 0.08)
+	_play_sfx("boss", 0.78, -2.0)
+
+
+func _try_boss_ultimate_interaction(bullet: Dictionary) -> bool:
+	if boss_ultimate.is_empty():
+		return false
+	var data: Dictionary = boss_ultimate.data
+	var nodes: Array = data.get("nodes", [])
+	if nodes.is_empty():
+		return false
+	var seen: Dictionary = bullet.get("interact_ids", {})
+	for ni in range(nodes.size()):
+		var node: Dictionary = nodes[ni]
+		if not bool(node.get("active", false)) or bool(node.get("broken", false)):
+			continue
+		var node_pos: Vector2 = node.pos
+		if bullet.pos.distance_to(node_pos) > float(bullet.radius) + float(node.radius):
+			continue
+		var node_id: String = String(node.id)
+		if seen.has(node_id):
+			continue
+		seen[node_id] = true
+		bullet["interact_ids"] = seen
+		_break_boss_ultimate_node(ni)
+		return true
+	return false
+
+
+func _try_melee_boss_interaction(origin: Vector2, aim: Vector2, reach: float, arc: float) -> bool:
+	if boss_ultimate.is_empty():
+		return false
+	var nodes: Array = boss_ultimate.data.get("nodes", [])
+	for ni in range(nodes.size()):
+		var node: Dictionary = nodes[ni]
+		if not bool(node.get("active", false)) or bool(node.get("broken", false)):
+			continue
+		var node_pos: Vector2 = node.pos
+		if _in_cone(node_pos, float(node.radius), origin, aim, reach, arc):
+			_break_boss_ultimate_node(ni)
+			return true
+	return false
+
+
+func _break_boss_ultimate_node(node_index: int) -> void:
+	if boss_ultimate.is_empty():
+		return
+	var data: Dictionary = boss_ultimate.data
+	var kind: String = String(boss_ultimate.kind)
+	var nodes: Array = data.get("nodes", [])
+	if node_index < 0 or node_index >= nodes.size():
+		return
+	var node: Dictionary = nodes[node_index]
+	node.active = false
+	node.broken = true
+	nodes[node_index] = node
+	data["nodes"] = nodes
+	data["interactions"] = int(data.get("interactions", 0)) + 1
+	var node_pos: Vector2 = node.pos
+	var label := ""
+	if kind == "red_curtain":
+		var remain: int = maxi(0, 4 - int(data.get("interactions", 0)))
+		if remain == 0:
+			data["secured"] = true
+			var close_time: float = maxf(float(data.get("close_time", 5.0)), 0.01)
+			data["secured_p"] = clampf((float(boss_ultimate.elapsed) - float(data.get("intro", 0.8))) / close_time, 0.0, 1.0)
+			label = "四钩尽断 · 幕布停住"
+		else:
+			label = "幕钩断开 · 还剩 %d" % remain
+		_play_sfx("firework", 1.05, -5.0)
+	elif kind == "zero_bell":
+		data["core_broken"] = true
+		label = "钟心裂开 · 爆发缩小"
+		_play_sfx("bell", 1.16, -4.0)
+	elif kind == "drowned_cyclone":
+		node["broken_at"] = float(boss_ultimate.elapsed)
+		nodes[node_index] = node
+		var broken_here := 0
+		for check_node in nodes:
+			if bool(check_node.get("broken", false)):
+				broken_here += 1
+		if broken_here >= 3:
+			data["anchors_cleared"] = true
+			label = "三锚尽断 · 洋流平息"
+		else:
+			label = "珊瑚断裂 · 吸力减弱 %d/3" % broken_here
+		_play_sfx("bell", 0.70 + 0.05 * float(broken_here), -6.0)
+	var label_y: float = 86.0 if kind == "four_choirs" else (72.0 if kind in ["zero_bell", "drowned_cyclone"] else -42.0)
+	_add_float(node_pos + Vector2(0.0, label_y), label, D.GOLD.lightened(0.12), 18, 0.82, 28.0)
+	_add_ring(node_pos, 12.0, 86.0, D.GOLD.lightened(0.16), 0.30, 3.4)
+	_burst(node_pos, D.GOLD.lightened(0.2), 15, 260.0, 0.42, 2.8)
+	camera_shake = maxf(camera_shake, 0.045)
+
+
+func _boss_ultimate_grade(st: Dictionary) -> int:
+	var count: int = int(st.get("data", {}).get("interactions", 0))
+	var kind: String = String(st.get("kind", ""))
+	if kind == "red_curtain":
+		return 2 if count >= 4 else (1 if count >= 1 else 0)
+	if kind == "zero_bell":
+		return 2 if bool(st.get("data", {}).get("core_broken", false)) else 0
+	if kind == "drowned_cyclone":
+		return 2 if count >= 3 else (1 if count >= 1 else 0)
+	return 0
+
+
+func _finish_boss_ultimate(recovered: bool = true) -> void:
+	if boss_ultimate.is_empty():
+		return
+	var uid: int = int(boss_ultimate.get("uid", -1))
+	var kind: String = String(boss_ultimate.get("kind", ""))
+	var diva_mode: String = String(boss_ultimate.get("data", {}).get("mode", "waves"))
+	var grade: int = _boss_ultimate_grade(boss_ultimate)
+	boss_ultimate.clear()
+	var boss: Dictionary = _find_enemy_by_uid(uid)
+	if boss.is_empty() or bool(boss.get("dead", false)):
+		return
+	boss.dormant = false
+	boss.air_h = 0.0
+	boss.hidden = false
+	if kind == "drowned_cyclone":
+		boss.drowned_wave_cd = 8.0 if diva_mode == "waves" else 3.0
+	if bool(boss.get("ultimate_repeat", false)):
+		# The rebuilt headliners use their signature phrase as a recurring
+		# second-phase theme instead of a once-only health check.
+		boss.ultimate_cd = 10.0
+	if recovered:
+		var stun_time: float = 1.45 if grade == 0 else (1.95 if grade == 1 else 2.45)
+		var break_mult: float = 1.0 if grade == 0 else (1.25 if grade == 1 else 1.45)
+		boss.stun_t = maxf(float(boss.get("stun_t", 0.0)), stun_time)
+		boss.break_t = stun_time
+		boss.break_vuln = break_mult
+		boss.attack_t = 1.8
+		var break_title: String = "破绽！" if grade == 0 else ("华丽破绽！" if grade == 1 else "安可破绽！")
+		var break_col: Color = D.GOLD.lightened(0.18) if grade < 2 else Color("#ffe6a6")
+		_add_float(boss.pos + Vector2(0.0, -boss.radius - 42.0), break_title, break_col, 23 if grade == 0 else 25, 1.15)
+		_add_ring(boss.pos, 18.0, 170.0, D.GOLD.lightened(0.1), 0.42, 4.5)
+		_burst(boss.pos, D.GOLD, 18, 280.0, 0.5, 3.0)
+		if grade >= 2:
+			for shot in e_bullets:
+				_burst(shot.pos, shot.color, 2, 130.0, 0.25, 2.0)
+			e_bullets.clear()
+			_add_ring(boss.pos, 24.0, 280.0, Color("#ffe6a6"), 0.48, 5.5)
+		if kind == "molten_pour":
+			camera_shake = maxf(camera_shake, 0.10)
+
+
+func _point_segment_distance(p: Vector2, a: Vector2, b: Vector2) -> float:
+	var ab: Vector2 = b - a
+	var d: float = ab.length_squared()
+	if d < 0.0001:
+		return p.distance_to(a)
+	return p.distance_to(a + ab * clampf((p - a).dot(ab) / d, 0.0, 1.0))
+
+
+func _choir_fire_fan(data: Dictionary, form_i: int, flash_key: String) -> void:
+	var forms: Array = data.forms
+	var form: Dictionary = forms[form_i]
+	var origin: Vector2 = form.pos
+	var color: Color = form.color
+	var ang: float = (player.pos - origin).angle()
+	_fire_fan(origin, ang, int(data.fan_count), float(data.fan_spread), float(data.shot_speed), float(data.bullet_damage), color, float(data.shot_radius), false)
+	var flashes: Dictionary = data.get("fire_flash", {})
+	flashes[flash_key] = 0.24
+	data["fire_flash"] = flashes
+	var form_flashes: Dictionary = data.get("form_flash", {})
+	form_flashes[form_i] = 0.24
+	data["form_flash"] = form_flashes
+	_add_ring(origin, 10.0, float(form.radius) + 54.0, color, 0.22, 3.0)
+	_burst(origin, color, 6, 180.0, 0.28, 2.4)
+	_play_sfx("beat", 0.92 + 0.055 * float(form_i), -10.0)
+
+
+func _choir_next_fire_time(data: Dictionary, form_i: int, t: float) -> float:
+	var best: float = 999.0
+	if int(data.stage) == 2:
+		var times: Array = data.lead_fire_times if form_i == 0 else data.flank_fire_times
+		for tm in times:
+			if float(tm) > t and float(tm) < best:
+				best = float(tm)
+	else:
+		for row in data.round_times:
+			var tm2: float = float(row[form_i])
+			if tm2 > t and tm2 < best:
+				best = tm2
+	return best
+
+
+func _update_temple_bell_ultimate(st: Dictionary, dt: float) -> void:
+	var t: float = float(st.elapsed)
+	var data: Dictionary = st.data
+	var stage: int = int(data.get("stage", 1))
+	var bells: Array = data.get("bells", [])
+	for bi in range(bells.size()):
+		var bell: Dictionary = bells[bi]
+		var age: float = t - float(bell.spawn_t)
+		if age < 0.0:
+			continue
+		if not bool(bell.impacted):
+			if t <= float(bell.track_until):
+				var cur_pos: Vector2 = bell.pos
+				var next_pos: Vector2 = cur_pos.move_toward(player.pos, float(bell.track_speed) * dt)
+				bell.pos = _arena_clamp(next_pos, 48.0)
+			if t >= float(bell.track_until) and not bool(bell.get("locked_sfx", false)):
+				bell.locked_sfx = true
+				_play_sfx("tick", 0.74 + 0.045 * float(int(bell.idx)), -8.0)
+				_add_ring(bell.pos, 16.0, float(bell.radius) * 0.72, Color("#e7a65a"), 0.18, 2.6)
+			if t >= float(bell.impact_t):
+				bell.impacted = true
+				data["impact_count"] = int(data.get("impact_count", 0)) + 1
+				var hit_pos: Vector2 = bell.pos
+				var landed_hit: bool = player.pos.distance_to(hit_pos) <= float(bell.radius)
+				var dealt: bool = false
+				if landed_hit:
+					dealt = _damage_player(float(bell.damage), hit_pos, float(bell.knock))
+				if dealt:
+					_apply_bell_stun(float(bell.stun) * (1.0 if stage == 1 else 0.72 + 0.08 * float(int(bell.idx))))
+				_add_ground_break_fx(hit_pos, 1.12 if stage == 1 else 0.84 + 0.035 * float(int(bell.idx)), int(bell.seed))
+				camera_shake = maxf(camera_shake, 0.15 if stage == 1 else 0.10 + 0.012 * float(int(bell.idx)))
+				screen_flash = maxf(screen_flash, 0.52 if stage == 1 else 0.34)
+				flash_color = Color("#f0b35b")
+				_add_ring(hit_pos, 18.0, float(bell.radius) + 46.0, Color("#f3bf6d"), 0.34, 4.8)
+				_add_ring(hit_pos, 8.0, float(bell.radius) + 18.0, Color("#ffe6a5"), 0.24, 3.2)
+				_burst(hit_pos, Color("#d8a35c"), 24 if stage == 1 else 16, 330.0 if stage == 1 else 265.0, 0.56, 3.3)
+				_play_sfx("bell", (0.72 if stage == 1 else 0.86 + 0.055 * float(int(bell.idx))) - 0.1, -1.0)
+				_play_sfx("hit", 0.72, -5.0)
+				if stage == 1:
+					_play_sfx("boss", 0.68, -2.0)
+		bells[bi] = bell
+
+
+func _update_split_choir_ultimate(st: Dictionary, dt: float) -> void:
+	var t: float = float(st.elapsed)
+	var intro: float = float(st.intro)
+	var data: Dictionary = st.data
+	if t < intro:
+		return
+	var stage: int = int(data.stage)
+	var center: Vector2 = data.center
+	var forms: Array = data.forms
+	var flashes: Dictionary = data.get("fire_flash", {})
+	for key in flashes.keys():
+		flashes[key] = maxf(0.0, float(flashes[key]) - dt)
+	data["fire_flash"] = flashes
+	var form_flashes: Dictionary = data.get("form_flash", {})
+	for key in form_flashes.keys():
+		form_flashes[key] = maxf(0.0, float(form_flashes[key]) - dt)
+	data["form_flash"] = form_flashes
+	var fired: Dictionary = data.get("fired", {})
+	if stage == 2:
+		var lead: Dictionary = forms[0]
+		var flank: Dictionary = forms[1]
+		var lead_pos: Vector2 = lead.pos
+		var to_player: Vector2 = player.pos - lead_pos
+		if to_player.length() > 74.0:
+			lead_pos = lead_pos.move_toward(player.pos, float(lead.speed) * dt)
+		lead_pos = _arena_clamp(lead_pos, float(lead.radius))
+		var away: Vector2 = lead_pos - player.pos
+		if away.length_squared() < 1.0:
+			away = Vector2.LEFT
+		var flank_target: Vector2 = player.pos - away.normalized() * 168.0
+		var flank_pos: Vector2 = (flank.pos as Vector2).move_toward(flank_target, float(flank.speed) * dt)
+		flank_pos = _arena_clamp(flank_pos, float(flank.radius))
+		lead["pos"] = lead_pos
+		flank["pos"] = flank_pos
+		forms[0] = lead
+		forms[1] = flank
+		data["forms"] = forms
+		var lead_times: Array = data.lead_fire_times
+		for i in range(lead_times.size()):
+			var key_l: String = "lead_%d" % i
+			if t >= float(lead_times[i]) and not fired.has(key_l):
+				fired[key_l] = true
+				_choir_fire_fan(data, 0, key_l)
+		var flank_times: Array = data.flank_fire_times
+		for i in range(flank_times.size()):
+			var key_f: String = "flank_%d" % i
+			if t >= float(flank_times[i]) and not fired.has(key_f):
+				fired[key_f] = true
+				_choir_fire_fan(data, 1, key_f)
+	else:
+		var conv_start: float = float(data.converge_start)
+		var conv_end: float = float(data.converge_end)
+		var offsets: Array = data.converge_offsets
+		if t >= conv_start and not bool(data.get("converge_cleared", false)):
+			data["converge_cleared"] = true
+			for shot in e_bullets:
+				_burst(shot.pos, shot.color, 2, 120.0, 0.24, 2.0)
+			e_bullets.clear()
+			_play_sfx("deflect", 1.18, -8.0)
+		if t < conv_start:
+			var base_angle: float = (center - player.pos).angle()
+			for fi in range(forms.size()):
+				var form: Dictionary = forms[fi]
+				var target: Vector2 = player.pos + Vector2.from_angle(base_angle + PI * 0.5 * float(fi)) * 178.0
+				var moved: Vector2 = (form.pos as Vector2).move_toward(target, float(form.speed) * dt)
+				form["pos"] = _arena_clamp(moved, float(form.radius))
+				forms[fi] = form
+			data["forms"] = forms
+		elif t < conv_end:
+			var froms: Array = data.get("converge_from", [])
+			if froms.is_empty():
+				for form in forms:
+					froms.append(form.pos)
+				data["converge_from"] = froms
+			var cu: float = smoothstep(0.0, 1.0, clampf((t - conv_start) / maxf(conv_end - conv_start, 0.01), 0.0, 1.0))
+			for fi in range(forms.size()):
+				var form2: Dictionary = forms[fi]
+				form2["pos"] = (froms[fi] as Vector2).lerp(center + (offsets[fi] as Vector2), cu)
+				forms[fi] = form2
+			data["forms"] = forms
+		else:
+			for fi in range(forms.size()):
+				var form3: Dictionary = forms[fi]
+				form3["pos"] = center + (offsets[fi] as Vector2)
+				forms[fi] = form3
+			data["forms"] = forms
+		var times_grid: Array = data.round_times
+		for round_i in range(times_grid.size()):
+			var row: Array = times_grid[round_i]
+			for fi in range(row.size()):
+				var key_r: String = "round_%d_voice_%d" % [round_i, fi]
+				if t >= float(row[fi]) and not fired.has(key_r):
+					fired[key_r] = true
+					_choir_fire_fan(data, fi, key_r)
+		var laser_start: float = float(data.laser_start)
+		var laser_end: float = float(data.laser_end)
+		if t >= conv_end and t < laser_start and not bool(data.get("aim_locked", false)):
+			data.aim_angle = (player.pos - center).angle()
+			data.aim_locked = true
+		if t >= laser_start and t < laser_end:
+			if not bool(data.get("laser_started", false)):
+				data.laser_started = true
+				data.laser_angle = float(data.get("aim_angle", (player.pos - center).angle()))
+				_play_sfx("boss", 1.06, -4.0)
+				_add_ring(center, 20.0, 190.0, Color("#ffd47a"), 0.36, 4.0)
+			else:
+				var desired: float = (player.pos - center).angle()
+				var diff: float = angle_difference(float(data.laser_angle), desired)
+				data.laser_angle = float(data.laser_angle) + clampf(diff, -float(data.laser_turn_speed) * dt, float(data.laser_turn_speed) * dt)
+			if not bool(data.get("laser_hit", false)):
+				var beam_dir: Vector2 = Vector2.from_angle(float(data.laser_angle))
+				var dist: float = _point_segment_distance(player.pos, center, center + beam_dir * 1600.0)
+				if dist <= float(data.laser_half_width) + float(player.radius) * 0.35:
+					data.laser_hit = true
+					if _damage_player(float(data.laser_damage), center, 24.0):
+						camera_shake = maxf(camera_shake, 0.10)
+						_add_ring(player.pos, 14.0, 110.0, Color("#ffd47a"), 0.28, 3.4)
+	data["fired"] = fired
+
+
+func _update_boss_ultimate(dt: float, boss: Dictionary) -> void:
+	if boss_ultimate.is_empty() or bool(boss.get("dead", false)) or float(boss.hp) <= 0.0:
+		_finish_boss_ultimate(false)
+		return
+	var st: Dictionary = boss_ultimate
+	st.elapsed = float(st.elapsed) + dt
+	var t: float = float(st.elapsed)
+	var intro: float = float(st.intro)
+	var data: Dictionary = st.data
+	var kind: String = String(st.kind)
+	boss.dormant = true
+	boss.knock = Vector2.ZERO
+	boss.dir = (player.pos - boss.pos).normalized()
+	var rect: Rect2 = _room_rect(room_i)
+	match kind:
+		"red_curtain":
+			var close_time: float = float(data.close_time)
+			if bool(data.get("secured", false)) and not bool(data.close_done):
+				# All four hooks are gone: hold the pinned tableau briefly, then
+				# move straight into the break instead of waiting out a dead stage.
+				var pinned_end: float = intro + close_time - 0.55
+				if t < pinned_end:
+					st.elapsed = pinned_end
+					t = pinned_end
+			if t >= intro and not bool(data.get("started", false)):
+				data["started"] = true
+				_play_sfx("curtain", 0.72, -5.0)
+			if t >= intro + close_time and not bool(data.close_done):
+				data.close_done = true
+				var all_hooks: Array = data.get("nodes", [])
+				for hi in range(all_hooks.size()):
+					var hn: Dictionary = all_hooks[hi]
+					hn.active = false
+					all_hooks[hi] = hn
+				data["nodes"] = all_hooks
+				if not bool(data.secured):
+					camera_shake = maxf(camera_shake, 0.11)
+					_play_sfx("curtain", 0.70, -2.0)
+					screen_flash = maxf(screen_flash, 0.52)
+					flash_color = Color("#c92c49")
+					_add_ring(rect.get_center(), 24.0, 360.0, Color("#d9324e"), 0.38, 5.0)
+					_burst(rect.get_center(), Color("#d9324e"), 20, 360.0, 0.5, 3.0)
+					_damage_player(13.0, rect.get_center(), 0.0)
+		"four_choirs":
+			_update_split_choir_ultimate(st, dt)
+		"zero_bell":
+			_update_temple_bell_ultimate(st, dt)
+		"drowned_cyclone":
+			_update_drowned_current_ultimate(st, boss, dt)
+		"four_masks":
+			_update_four_masks_ultimate(st, boss, dt)
+			if boss_ultimate.is_empty():
+				return
+		"paper_moon_bloom":
+			var step_len: float = float(data.step_len)
+			if t >= intro and int(data.step) < 3 and t >= intro + float(int(data.step)) * step_len:
+				data.step = int(data.step) + 1
+				data.target = float(data.target) + PI * 0.25
+				_play_sfx("swing", 0.86 + 0.05 * float(data.step), -5.0)
+			data.rotation = move_toward(float(data.rotation), float(data.target), dt * PI / 0.34)
+			if t >= intro + 0.28 and not bool(data.final_done):
+				var rel: Vector2 = player.pos - data.center
+				var rel_len: float = rel.length()
+				var unsafe: bool = rel_len < 42.0 or rel_len > 820.0
+				if not unsafe:
+					var local_a: float = wrapf(rel.angle() - float(data.rotation), -PI, PI)
+					var sector: int = posmod(int(round(local_a / (PI * 0.25))), 8)
+					unsafe = sector % 2 == 1
+				if unsafe and int(data.sector_stamp) != int(floor(t / 0.22)):
+					data.sector_stamp = int(floor(t / 0.22))
+					_damage_player(7.0, data.center, 12.0)
+			if t >= intro + 3.0 * step_len + 0.30 and not bool(data.final_done):
+				data.final_done = true
+				camera_shake = maxf(camera_shake, 0.10)
+				_add_ring(data.center, 20.0, 920.0, Color("#f5e6b2"), 0.56, 6.5)
+				_burst(data.center, Color("#f5e6b2"), 28, 340.0, 0.62, 3.0)
+				_play_sfx("bell", 0.78, -3.0)
+				var final_rel: Vector2 = player.pos - data.center
+				var final_a: float = wrapf(final_rel.angle() - float(data.target), -PI, PI)
+				var final_sector: int = posmod(int(round(final_a / (PI * 0.25))), 8)
+				if final_sector != 0 or final_rel.length() < 42.0 or final_rel.length() > 820.0:
+					_damage_player(18.0, data.center, 32.0)
+		"molten_pour":
+			_update_molten_pour_ultimate(st, boss, dt, rect)
+	if not boss_ultimate.is_empty() and float(st.elapsed) >= float(st.duration):
+		_finish_boss_ultimate(true)
+
+
+func _update_drowned_current_ultimate(st: Dictionary, boss: Dictionary, dt: float) -> void:
+	var t: float = float(st.elapsed)
+	var data: Dictionary = st.data
+	if String(data.get("mode", "waves")) == "waves":
+		var waves: Array = data.waves
+		for wi in range(waves.size()):
+			var wv: Dictionary = waves[wi]
+			if t < float(wv.spawn_t):
+				continue
+			var origin: Vector2 = wv.origin
+			var desired: float = (player.pos - origin).angle()
+			if not bool(wv.get("launched", false)) and t < float(wv.launch_t):
+				wv.angle = rotate_toward(float(wv.angle), desired, dt * 2.35)
+			if not bool(wv.get("sounded", false)):
+				wv["sounded"] = true
+				_play_sfx("beat", 0.82 + 0.05 * float(wi), -8.0)
+			if not bool(wv.get("launched", false)) and t >= float(wv.launch_t):
+				wv.launched = true
+				_play_sfx("warn", 1.08 + 0.05 * float(wi), -5.0)
+			if bool(wv.get("launched", false)) and t < float(wv.vanish_t):
+				var flight: float = maxf(0.0, t - float(wv.launch_t))
+				var front: float = minf(float(wv.radius_max), float(wv.radius) + flight * float(wv.speed))
+				wv["front"] = front
+				var rel: Vector2 = player.pos - origin
+				var dist: float = rel.length()
+				var inside_band: bool = absf(dist - front) <= float(wv.thickness) * 0.5
+				var inside_arc: bool = absf(angle_difference(rel.angle(), float(wv.angle))) <= float(wv.half_angle)
+				if not bool(wv.hit) and inside_band and inside_arc:
+					wv.hit = true
+					if _damage_player(float(wv.damage), origin, float(wv.knock)):
+						camera_shake = maxf(camera_shake, 0.08)
+						screen_flash = maxf(screen_flash, 0.26)
+						flash_color = Color("#68d8e2")
+			waves[wi] = wv
+		data.waves = waves
+		return
+	var center: Vector2 = data.center
+	boss.pos = center
+	var impact_t: float = float(data.impact_t)
+	var cleared: bool = bool(data.anchors_cleared)
+	if cleared and not bool(data.final_done) and t < impact_t - 0.35:
+		st.elapsed = impact_t - 0.35
+		t = impact_t - 0.35
+	var nodes: Array = data.get("nodes", [])
+	var broken_count := 0
+	for node in nodes:
+		if bool(node.get("broken", false)):
+			broken_count += 1
+	var pull_factor: float = 1.0 - float(broken_count) / 3.0
+	var pull_progress: float = clampf((t - float(data.pull_start)) / maxf(impact_t - float(data.pull_start), 0.01), 0.0, 1.0)
+	data["pull_progress"] = pull_progress
+	data["pull_factor"] = pull_factor
+	if t >= float(data.pull_start) and t < impact_t and not cleared:
+		var base_pull: float = lerpf(float(data.base_pull_min), float(data.base_pull_max), smoothstep(0.0, 1.0, pull_progress))
+		var pull_speed: float = base_pull * pull_factor
+		var to_center: Vector2 = center - player.pos
+		if to_center.length_squared() > 0.01 and pull_speed > 0.01:
+			player.pos = _constrain_player(player.pos + to_center.normalized() * pull_speed * dt)
+		if not bool(data.get("pull_started", false)):
+			data["pull_started"] = true
+			_play_sfx("warn", 0.70, -4.0)
+	if t >= impact_t and not bool(data.final_done):
+		data.final_done = true
+		_play_sfx("boss", 0.72, -2.0)
+		if not cleared:
+			camera_shake = maxf(camera_shake, 0.14)
+			_finish_drowned_burst_feedback(center)
+			if player.pos.distance_to(center) < float(data.final_radius):
+				_damage_player(float(data.final_damage), center, float(data.final_knock))
+		else:
+			screen_flash = maxf(screen_flash, 0.22)
+			flash_color = Color("#8fe7df")
+			_play_sfx("clear", 0.82, -8.0)
+
+
+func _finish_drowned_burst_feedback(center: Vector2) -> void:
+	# The heavy splash is built in 3D by diorama; keep only the screen-space
+	# flash and light particles here as impact punctuation.
+	_burst(center, Color("#7fd8ee"), 26, 390.0, 0.6, 3.2)
+	_add_ring(center, 28.0, 180.0, Color("#bdeff2"), 0.44, 4.8)
+	screen_flash = maxf(screen_flash, 0.48)
+	flash_color = Color("#8fe7df")
+
+
+func _update_four_masks_ultimate(st: Dictionary, boss: Dictionary, _dt: float) -> void:
+	var t: float = float(st.elapsed)
+	var data: Dictionary = st.data
+	var positions: Array = data.positions
+	if not bool(data.found) and t >= float(st.intro) + 0.10 and t <= 2.20:
+		var seq: int = int(player.attack_seq)
+		if seq != int(data.seen_attack):
+			data.seen_attack = seq
+			var aim: Vector2 = player.facing.normalized()
+			var picked := -1
+			var best := 116.0
+			for i in range(positions.size()):
+				var rel: Vector2 = positions[i] - player.pos
+				var dd: float = rel.length()
+				if dd < best and (dd < 46.0 or (dd > 0.01 and aim.dot(rel / dd) > 0.28)):
+					best = dd
+					picked = i
+			if picked >= 0:
+				if picked == int(data.true_i):
+					data.found = true
+					for pos in positions:
+						_burst(pos, D.GOLD.lightened(0.2), 14, 290.0, 0.52, 3.0)
+						_add_ring(pos, 8.0, 92.0, D.CREAM, 0.34, 3.5)
+					_play_sfx("glass", 1.08, -3.0)
+					_finish_boss_ultimate(true)
+					return
+				data.fake[picked] = t
+				_add_float(positions[picked] + Vector2(0.0, -42.0), "假面", Color("#e9dfc9"), 18, 0.62)
+				_burst(positions[picked], Color("#e9dfc9"), 12, 210.0, 0.36, 2.5)
+				_play_sfx("tick", 1.22, -6.0)
+	if t >= 2.20:
+		if not bool(data.get("volley_started", false)):
+			data.volley_started = true
+			_add_float(data.center + Vector2(0.0, -72.0), "四面合幕！", Color("#ffd0d8"), 22, 0.82)
+			_play_sfx("warn", 0.76, -3.0)
+		for i in range(4):
+			var fire_t: float = 2.20 + float(i) * 0.15
+			if t >= fire_t and not data.fired.has(i):
+				data.fired[i] = true
+				var pos2: Vector2 = positions[i]
+				_fire_ring(pos2, 6, (player.pos - pos2).angle(), 195.0, float(boss.bullet_dmg) * 0.55, D.FLOORS[night_i].accent2, 7.5, false)
+				_burst(pos2, D.FLOORS[night_i].accent2, 12, 225.0, 0.36, 2.6)
+	if t >= 3.58:
+		_finish_boss_ultimate(true)
+
+
+func _update_molten_pour_ultimate(st: Dictionary, boss: Dictionary, dt: float, rect: Rect2) -> void:
+	var t: float = float(st.elapsed)
+	var intro: float = float(st.intro)
+	var data: Dictionary = st.data
+	var tiles: Array = data.lava_tiles
+	for i in range(tiles.size() - 1, -1, -1):
+		if t >= float(tiles[i].expires):
+			tiles.remove_at(i)
+	if t >= intro and t < 5.78 and tiles.size() < 16:
+		var pour: Vector2 = data.pour
+		var ang: float = float(data.angle)
+		var desired: float = (player.pos - pour).angle()
+		var turn_speed: float = 2.05 * clampf((t - intro) / 0.38, 0.28, 1.0)
+		ang += clampf(angle_difference(ang, desired), -turn_speed * dt, turn_speed * dt)
+		var next_pos: Vector2 = pour + Vector2.from_angle(ang) * 255.0 * dt
+		var clamped: Vector2 = _arena_clamp(next_pos, 24.0)
+		var tw: float = rect.size.x / 7.0
+		var th: float = rect.size.y / 7.0
+		var cur_c: int = clampi(int(floor((pour.x - rect.position.x) / tw)), 0, 6)
+		var cur_r: int = clampi(int(floor((pour.y - rect.position.y) / th)), 0, 6)
+		var next_c: int = clampi(int(floor((clamped.x - rect.position.x) / tw)), 0, 6)
+		var next_r: int = clampi(int(floor((clamped.y - rect.position.y) / th)), 0, 6)
+		var next_key: int = next_r * 7 + next_c
+		var cur_key: int = cur_r * 7 + cur_c
+		var blocked: bool = clamped.distance_to(next_pos) > 0.8
+		if not blocked and data.visited.has(next_key) and next_key != cur_key:
+			blocked = true
+		if blocked:
+			var side: float = 1.0 if int(data.next_key) % 2 == 0 else -1.0
+			data.angle = ang + side * 1.75 * dt
+		else:
+			data.pour = clamped
+			data.angle = ang
+			if not data.visited.has(next_key):
+				data.visited[next_key] = true
+				data.next_key = int(data.next_key) + 1
+				# The centre row and column remain a permanent safe return belt.
+				if next_c != 3 and next_r != 3:
+					var tr := Rect2(rect.position.x + float(next_c) * tw, rect.position.y + float(next_r) * th, tw, th)
+					tiles.append({"tile": tr, "born": t, "hot_until": t + 0.35, "expires": t + 3.90, "key": next_key})
+					_add_ring(tr.get_center(), 8.0, 64.0, D.FLOORS[night_i].accent2, 0.24, 3.0)
+					_burst(tr.get_center(), Color("#ffd36a"), 5, 140.0, 0.30, 2.3)
+	if t >= 5.78 and not bool(data.pulse_done):
+		data.pulse_done = true
+		camera_shake = maxf(camera_shake, 0.12)
+		_play_sfx("boss", 0.70, -2.0)
+		_add_ring(boss.pos, 26.0, 310.0, D.FLOORS[night_i].accent2, 0.52, 5.5)
+		_burst(boss.pos, Color("#ffd36a"), 34, 430.0, 0.72, 3.5)
+		screen_flash = maxf(screen_flash, 0.55)
+		flash_color = D.FLOORS[night_i].accent2
+
+
 # ---------- player: movement, attacks, skills ----------
 func _arena_clamp(p: Vector2, r: float) -> Vector2:
 	var rect: Rect2 = _room_rect(room_i)
@@ -4412,6 +5913,7 @@ func _arena_clamp(p: Vector2, r: float) -> Vector2:
 func _update_player(dt: float) -> void:
 	player.flash = maxf(0.0, player.flash - dt)
 	player.silk_slow_t = maxf(0.0, float(player.get("silk_slow_t", 0.0)) - dt)
+	player.bell_stun_t = maxf(0.0, float(player.get("bell_stun_t", 0.0)) - dt)
 	player.iframe = maxf(0.0, player.iframe - dt)
 	player.attack_cd = maxf(0.0, player.attack_cd - dt)
 	player.skill_cd = maxf(0.0, player.skill_cd - dt)
@@ -4419,6 +5921,7 @@ func _update_player(dt: float) -> void:
 	player.guard_cd = maxf(0.0, float(player.get("guard_cd", 0.0)) - dt)
 	player.echo_t = maxf(0.0, float(player.get("echo_t", 0.0)) - dt)
 	player.rhythm_t = maxf(0.0, float(player.get("rhythm_t", 0.0)) - dt)
+	player.buzzer_t = maxf(0.0, float(player.get("buzzer_t", 0.0)) - dt)
 	player.jz_cap_cd = maxf(0.0, float(player.get("jz_cap_cd", 0.0)) - dt)
 	player.cloth_cd = maxf(0.0, float(player.get("cloth_cd", 0.0)) - dt)
 	player.hk_combo_t = maxf(0.0, float(player.get("hk_combo_t", 0.0)) - dt)
@@ -4441,11 +5944,11 @@ func _update_player(dt: float) -> void:
 			player.hk_still_guard = false
 			_add_ring(player.pos, 8.0, 46.0, D.GUILE_COLOR.lightened(0.12), 0.24, 2.2)
 			_burst(player.pos, D.GUILE_COLOR.lightened(0.16), 5, 120.0, 0.26, 1.8)
-	if player.char == 5 and _path_rank("hk_guard") >= 1 and float(player.get("hk_shield", 0.0)) <= 0.0 and float(player.get("hk_shield_t", 0.0)) <= 0.0 and float(player.get("hk_guard_cd", 0.0)) <= 0.0:
+	if _path_rank("hk_guard") >= 1 and float(player.get("hk_shield", 0.0)) <= 0.0 and float(player.get("hk_shield_t", 0.0)) <= 0.0 and float(player.get("hk_guard_cd", 0.0)) <= 0.0:
 		player.hk_shield = 26.0
 		player.hk_shield_t = 0.0
 		_add_float(player.pos + Vector2(0.0, -46.0), "护拍蓄势", D.GUILE_COLOR.lightened(0.14), 14, 0.58)
-	if player.char == 5 and float(player.get("hk_echo_t", 0.0)) > 0.0 and float(player.hk_echo_t) <= 0.1 and not bool(player.get("hk_echo_done", false)):
+	if float(player.get("hk_echo_t", 0.0)) > 0.0 and float(player.hk_echo_t) <= 0.1 and not bool(player.get("hk_echo_done", false)):
 		player.hk_echo_done = true
 		_huike_afterimage()
 	player.hk_guard_cd = maxf(0.0, float(player.get("hk_guard_cd", 0.0)) - dt)
@@ -4455,16 +5958,22 @@ func _update_player(dt: float) -> void:
 			player.cloth_layers = 0
 	if player.rhythm_t <= 0.0:
 		player.rhythm_stack = 0
-	if player.char == 2 and _path_rank("xiang_guard") >= 1 and player.guard_cd <= 0.0 and not bool(player.get("guard_ready", false)):
+	if _path_rank("xiang_guard") >= 1 and player.guard_cd <= 0.0 and not bool(player.get("guard_ready", false)):
 		player.guard_ready = true
 		player.guard_cd = 12.0
 		_add_ring(player.pos, 6.0, 48.0, D.POISE_COLOR, 0.22, 2.6)
 		_add_float(player.pos + Vector2(0.0, -44.0), "护台就绪", D.POISE_COLOR.lightened(0.15), 15, 0.55)
 	input_grace = maxf(0.0, input_grace - dt)
 	var sparking: bool = player.spark_t > 0.0
-	var aim_vec = _aim_world() - player.pos
-	if aim_vec.length_squared() > 9.0 and player.charge_t <= 0.0 and not sparking:
-		player.facing = aim_vec.normalized()
+	var mv = _move_input()
+	if float(player.get("bell_stun_t", 0.0)) > 0.0:
+		mv = Vector2.ZERO
+	if _keyboard_only():
+		_sync_keyboard_facing()
+	else:
+		var aim_vec = _aim_world() - player.pos
+		if aim_vec.length_squared() > 9.0 and player.charge_t <= 0.0 and not sparking:
+			player.facing = aim_vec.normalized()
 	player.encore_t = maxf(0.0, player.encore_t - dt)
 	if player.encore_t > 0.0:
 		player.encore_tick -= dt
@@ -4489,7 +5998,6 @@ func _update_player(dt: float) -> void:
 			var fire_progress: float = clampf(1.0 - player.fusillade_t / maxf(0.1, float(player.get("fusillade_duration", 2.0))), 0.0, 1.0)
 			player.fusillade_tick += lerpf(0.185, 0.092, fire_progress)
 			_fire_fusillade()
-	var mv = _move_input()
 	if player.charge_t > 0.0:
 		# 扛台冲撞: a short, steering-locked run that shrugs off damage and shots.
 		player.charge_t = maxf(0.0, player.charge_t - dt)
@@ -4497,7 +6005,7 @@ func _update_player(dt: float) -> void:
 		player.pos += player.charge_dir * 840.0 * dt
 		player.walk_t += dt * 18.0
 		player.moving = true
-		var c2: Color = D.CHARS[2].accent
+		var c2: Color = _actor_def("xiang").accent
 		var ram_dmg: float = (22.0 + _weapon_damage(_weapon()) * 0.55) * _skill_power()
 		for e in enemies:
 			if e.dead or e.hp <= 0.0 or player.charge_hit.has(e.uid):
@@ -4518,7 +6026,7 @@ func _update_player(dt: float) -> void:
 	elif sparking:
 		# 雷光换场: hold the chosen direction and cut straight through anything on the line.
 		var old_pos: Vector2 = player.pos
-		var cyan: Color = D.CHARS[3].accent
+		var cyan: Color = _actor_def("jingzhe").accent
 		player.spark_t = maxf(0.0, player.spark_t - dt)
 		player.iframe = maxf(player.iframe, 0.08)
 		player.pos += player.spark_dir * 1040.0 * dt
@@ -4552,7 +6060,7 @@ func _update_player(dt: float) -> void:
 		player.pos += player.dash_dir * 1120.0 * dt
 		player.walk_t += dt * 18.0
 		player.moving = true
-		if player.char == 3 and _path_rank("jz_step") >= 2:
+		if _path_rank("jz_step") >= 2:
 			for e in enemies:
 				if e.dead or e.hp <= 0.0 or player.dash_mark_hit.has(e.uid):
 					continue
@@ -4562,12 +6070,15 @@ func _update_player(dt: float) -> void:
 					if _path_rank("jz_step") >= 3:
 						player.skill_cd = maxf(0.0, player.skill_cd - 0.25)
 		# 疾电换场: every dash, not only the lightning skill, closes with a ring.
-		if player.char == 3 and _path_rank("jz_step") >= 1 and player.dash_t <= 0.0 and not bool(player.get("dash_ring_done", false)):
+		if _path_rank("jz_step") >= 1 and player.dash_t <= 0.0 and not bool(player.get("dash_ring_done", false)):
 			player.dash_ring_done = true
 			_spark_end_ring()
+		if _has_trinket("spotlight") and player.dash_t <= 0.0 and not bool(player.get("spotlight_done", false)):
+			player.spotlight_done = true
+			_trinket_spotlight()
 	elif mv.length_squared() > 0.0:
 		var walk_speed := float(D.CHARS[player.char].speed) * (1.0 + 0.03 * float(_char_level(player.char) - 1))
-		if player.char == 5:
+		if _is_actor("huike"):
 			if float(player.get("hk_skill_haste_t", 0.0)) > 0.0:
 				walk_speed *= 1.35
 			elif float(player.get("hk_haste_t", 0.0)) > 0.0 or (_path_rank("hk_flow") >= 2 and float(player.get("hk_step_t", 0.0)) > 0.0):
@@ -4588,7 +6099,10 @@ func _update_player(dt: float) -> void:
 		player.moving = true
 		player.walk_t += dt * 8.0
 	player.pos = _constrain_player(player.pos)
-	if input_grace <= 0.0 and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and player.attack_cd <= 0.0 and player.fusillade_t <= 0.0:
+	var attack_held: bool = Input.is_key_pressed(_key_of("attack"))
+	if not _keyboard_only():
+		attack_held = attack_held or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
+	if input_grace <= 0.0 and float(player.get("bell_stun_t", 0.0)) <= 0.0 and attack_held and player.attack_cd <= 0.0 and player.fusillade_t <= 0.0:
 		_do_attack()
 
 
@@ -4612,9 +6126,18 @@ func _do_attack() -> void:
 	var aim = player.facing.normalized()
 	if aim.length_squared() < 0.01:
 		aim = Vector2.UP
+	if _has_trinket("buzzer") and float(player.get("buzzer_t", 0.0)) > 0.0:
+		# 倒彩哨子：受伤后的三秒内，下一击把憋着的气一起打出去。
+		player.buzzer_t = 0.0
+		wd *= 1.8
+		_add_ring(player.pos, 10.0, 54.0, D.ROSE.lightened(0.18), 0.24, 3.0)
+		_burst(player.pos + aim * 30.0, D.GOLD.lightened(0.12), 10, 230.0, 0.3, 2.6)
+		_play_sfx("beat", 1.25, -8.0)
 	player.attack_cd = _weapon_cd(w)
 	player.attack_seq += 1
 	run_stats.attacks += 1
+	if w.kind == "arc" or w.kind == "staff":
+		_try_melee_boss_interaction(player.pos, aim, float(w.range), float(w.arc))
 	if w.kind == "arc" or w.kind == "staff":
 		var hk_staff: bool = w.kind == "staff"
 		var hk_swing_reach: float = w.range
@@ -4653,13 +6176,13 @@ func _do_attack() -> void:
 				var dir = (e.pos - player.pos).normalized()
 				if dir.length_squared() < 0.01:
 					dir = aim
-				var dealt = _damage_enemy(e, hk_dmg, w.color if not hk_staff else D.GUILE_COLOR.lightened(0.15), true, true)
+				var dealt = _damage_enemy(e, hk_dmg, w.color if not hk_staff else D.GUILE_COLOR.lightened(0.15), true, true, null, true)
 				if dealt > 0.0:
 					hk_sweep_hit_any = true
 					hk_sweep_hits += 1
-					if player.char == 4:
+					if _is_actor("feiling"):
 						_curtain_bonus(e, wd, w.color)
-					if player.char == 3:
+					if _is_actor("jingzhe"):
 						_apply_storm_mark(e)
 					_knock(e, dir, _weapon_knock(w))
 					_burst(e.pos, w.color, 3, 110.0, 0.22, 2.0)
@@ -4708,7 +6231,7 @@ func _do_attack() -> void:
 						player.hp = minf(float(player.max_hp), float(player.hp) + float(player.max_hp) * 0.03)
 						_add_float(player.pos + Vector2(0.0, -48.0), "回身续拍 +%d" % int(round(float(player.max_hp) * 0.03)), D.POISE_COLOR, 14, 0.55)
 	elif w.kind == "bullet" or w.kind == "drumwave" or w.kind == "silkline" or w.kind == "cubebolt":
-		_spawn_player_bullet(w, aim.angle(), wd)
+		_spawn_player_bullet(w, aim.angle(), wd, true)
 		if w.kind == "drumwave":
 			_add_ring(player.pos + aim * 30.0, 12.0, 58.0, w.color, 0.2, 3.6)
 			_burst(player.pos + aim * 32.0, w.color, 6, 150.0, 0.22, 2.2)
@@ -4754,7 +6277,7 @@ func _do_attack() -> void:
 				off = (float(k) - 1.5) * float(w.spread) * 1.85
 			elif spare_pearl:
 				off = (float(k) - 1.0) * float(w.spread) * 1.15
-			_spawn_player_bullet(w, aim.angle() + off, wd if k < 2 else wd * (0.55 if spare_pearl and not boosted else 0.72))
+			_spawn_player_bullet(w, aim.angle() + off, wd if k < 2 else wd * (0.55 if spare_pearl and not boosted else 0.72), true)
 			var shot = p_bullets[p_bullets.size() - 1]
 			shot["barrel"] = k
 			shot["streak_required"] = true
@@ -4771,36 +6294,38 @@ func _do_attack() -> void:
 	elif w.kind == "fan":
 		for k in range(w.count):
 			var a = aim.angle() + (float(k) - float(w.count - 1) * 0.5) * w.spread
-			_spawn_player_bullet(w, a, wd)
+			_spawn_player_bullet(w, a, wd, true)
 		_add_ring(player.pos + aim * 24.0, 5.0, 30.0, w.color, 0.16, 2.0)
 		_play_sfx("swing", 1.1, -10.0)
 	elif w.kind == "wand":
 		_fire_jz_wand(aim, wd)
-	if w.kind == "drumwave" and player.char == 0:
+	if w.kind == "drumwave":
 		if _path_rank("ati_accent") >= 1 and player.attack_seq % 4 == 0 and not p_bullets.is_empty():
 			p_bullets[p_bullets.size() - 1]["heavy"] = true
 		if _path_rank("ati_tempo") >= 3 and int(player.rhythm_stack) >= 6:
 			for side in [-1.0, 1.0]:
-				_spawn_player_bullet(w, aim.angle() + side * 0.28, wd * 0.65)
+				_spawn_player_bullet(w, aim.angle() + side * 0.28, wd * 0.65, true)
 				p_bullets[p_bullets.size() - 1]["chord"] = true
 			player.rhythm_stack = 0
 			_add_float(player.pos + Vector2(0.0, -46.0), "满堂响！", D.GOLD, 19, 0.65)
 			_play_sfx("tick", 1.35, -7.0)
-	if w.kind == "cubebolt" and player.char == 2 and _path_rank("xiang_fan") >= 1:
+	if w.kind == "cubebolt" and _path_rank("xiang_fan") >= 1:
 		if player.attack_seq % (2 if _path_rank("xiang_fan") >= 3 else 3) == 0:
 			for side in [-1.0, 1.0]:
-				_spawn_player_bullet(w, aim.angle() + side * 0.24, wd * 0.6)
+				_spawn_player_bullet(w, aim.angle() + side * 0.24, wd * 0.6, true)
 				var extra = p_bullets[p_bullets.size() - 1]
 				extra["small_cube"] = true
 				extra.radius = maxf(8.0, float(extra.radius) * 0.74)
 				extra.life *= 0.7
 				extra.hits_left = 0
 			_add_float(player.pos + Vector2(0.0, -46.0), "机关连响", D.GOLD, 17, 0.55)
-	if player.char == 0 and player.attack_seq % (2 if _path_rank("ati_tempo") >= 2 else 3) == 0:
+	if _is_actor("ati") and player.attack_seq % (2 if _path_rank("ati_tempo") >= 2 else 3) == 0:
 		_do_afterbeat()
 
 
-func _spawn_player_bullet(w: Dictionary, ang: float, wd: float) -> void:
+func _spawn_player_bullet(w: Dictionary, ang: float, wd: float, basic_attack: bool = false) -> void:
+	if p_bullets.size() >= MAX_PLAYER_BULLETS:
+		p_bullets.pop_front()
 	var dir = Vector2.from_angle(ang)
 	var vis = "note"
 	if w.kind == "fan":
@@ -4813,18 +6338,19 @@ func _spawn_player_bullet(w: Dictionary, ang: float, wd: float) -> void:
 		vis = "silkline"
 	elif w.kind == "cubebolt":
 		vis = "cubebolt"
-	var pierce_bonus: int = 1 if (w.kind == "silkline" and player.char == 1 and _path_rank("white_needle") >= 1) else 0
+	var pierce_bonus: int = 1 if (w.kind == "silkline" and _path_rank("white_needle") >= 1) else 0
 	p_bullets.append({
 		"kind": w.kind, "vis": vis, "pos": player.pos + dir * 24.0, "vel": dir * _weapon_speed(w),
 		"damage": wd, "radius": w.radius, "knock": _weapon_knock(w), "color": w.color, "base_color": w.color,
 		"hit_ids": {}, "hits_left": int(w.pierce) + pierce_bonus, "life": w.range / maxf(1.0, _weapon_speed(w)),
 		"age": 0.0, "returning": false, "rot": ang, "spin": (5.0 if w.kind == "fan" else 0.0),
+		"basic_attack": basic_attack,
 	})
 
 
 # ---------- v1.5: 回风拖云 / 彩幕 / 头彩连门 / 压轴连珠 ----------
 func _handle_twin_hit(e: Dictionary, b: Dictionary, hit_dmg: float) -> void:
-	if player.char != 4:
+	if not _is_actor("feiling"):
 		return
 	_curtain_bonus(e, hit_dmg, b.color)
 	if int(b.get("volley_seq", -1)) != int(player.get("twin_volley_seq", -2)):
@@ -4866,7 +6392,7 @@ func _on_twin_pair_complete() -> void:
 	var cloth_rank: int = _path_rank("fl_rain")
 	if cloth_rank < 1:
 		return
-	var c: Dictionary = D.CHARS[4]
+	var c: Dictionary = _actor_def("feiling")
 	var before: int = int(player.get("cloth_layers", 0))
 	var added: int = 0
 	if before < 2:
@@ -4888,7 +6414,7 @@ func _on_twin_pair_complete() -> void:
 
 func _twin_luck_bloom() -> void:
 	player.twin_bloom_done = true
-	var c: Dictionary = D.CHARS[4]
+	var c: Dictionary = _actor_def("feiling")
 	var wd: float = _weapon_damage(_weapon())
 	var pos_list: Array[Vector2] = []
 	for slot in [0, 1]:
@@ -4932,7 +6458,7 @@ func _twin_luck_bloom() -> void:
 
 
 func _spawn_luck_link(from_at: Vector2, target_at: Vector2, slot: int) -> void:
-	var c: Dictionary = D.CHARS[4]
+	var c: Dictionary = _actor_def("feiling")
 	var w = _weapon()
 	var dir: Vector2 = target_at - from_at
 	if dir.length_squared() < 0.01:
@@ -4954,7 +6480,7 @@ func _spawn_luck_link(from_at: Vector2, target_at: Vector2, slot: int) -> void:
 
 
 func _twin_luck_payoff(at: Vector2) -> void:
-	var c: Dictionary = D.CHARS[4]
+	var c: Dictionary = _actor_def("feiling")
 	zones.append({
 		"kind": "luck_payoff", "pos": at, "radius": 88.0, "life": 0.52, "max_life": 0.52,
 		"tick": 0.0, "tick_rate": 99.0, "spin": anim_time, "triggered": false, "color": D.GOLD,
@@ -5020,14 +6546,14 @@ func _fire_jz_wand(aim: Vector2, wd: float) -> void:
 		# Stop on the first enemy: the beam endpoint is its ray projection.
 		end_pos = origin + dir * clampf(best_along, 0.0, reach)
 		var hit_pos: Vector2 = best.pos
-		var dealt: float = _damage_enemy(best, float(wd), w.color, true, true)
+		var dealt: float = _damage_enemy(best, float(wd), w.color, true, true, null, true)
 		if dealt > 0.0:
 			for other in enemies.duplicate():
 				if other.dead or other.hp <= 0.0:
 					continue
 				if other.pos.distance_to(hit_pos) <= slowdown_radius + float(other.radius):
 					other.slow_t = maxf(other.slow_t, float(w.get("slow", 0.85)))
-					if int(player.char) == 3:
+					if _is_actor("jingzhe"):
 						_apply_storm_mark(other)
 			_burst(hit_pos, w.color, 8, 210.0, 0.26, 2.4)
 			_add_ring(hit_pos, 6.0, slowdown_radius, D.GUILE_COLOR.lightened(0.2), 0.24, 2.4)
@@ -5051,7 +6577,7 @@ func _fire_jz_wand(aim: Vector2, wd: float) -> void:
 
 
 func _fire_curtain_finale(w: Dictionary, ang: float, wd: float) -> void:
-	var c: Dictionary = D.CHARS[4]
+	var c: Dictionary = _actor_def("feiling")
 	var dir: Vector2 = Vector2.from_angle(ang)
 	p_bullets.append({
 		"kind": "twin", "vis": "salute", "pos": player.pos + dir * 32.0, "vel": dir * (_weapon_speed(w) * 1.22),
@@ -5134,13 +6660,12 @@ func _resolve_jz_strike(z: Dictionary) -> void:
 	_burst(at, D.CREAM, 5, 190.0, 0.24, 2.0)
 	screen_flash = maxf(screen_flash, 0.30)
 	flash_color = D.GUILE_COLOR.lightened(0.16)
-	_play_sfx("raw_zap", 1.25 + 0.045 * float(z.get("volley", 0)), -8.0)
-	if int(z.get("volley", 0)) == 2:
-		_play_sfx("thunder", 1.15, -21.0)
+	# One quiet, short synthesized thump per bolt; no rising pitch or late rumble.
+	_play_sfx("jz_strike", 1.0, -8.0)
 
 
 func _jz_wand_guard(at: Vector2) -> void:
-	var c: Dictionary = D.CHARS[3]
+	var c: Dictionary = _actor_def("jingzhe")
 	var radius: float = 124.0
 	var wd: float = _weapon_damage(_weapon())
 	var hit_any: bool = false
@@ -5151,7 +6676,7 @@ func _jz_wand_guard(at: Vector2) -> void:
 			_damage_enemy(e, 10.0 + wd * 0.24, D.GUILE_COLOR.lightened(0.22), false, false)
 			if e.dead or e.hp <= 0.0:
 				continue
-			if int(player.char) == 3:
+			if _is_actor("jingzhe"):
 				_apply_storm_mark(e)
 			hit_any = true
 	var cleared: int = 0
@@ -5174,7 +6699,7 @@ func _jz_wand_guard(at: Vector2) -> void:
 
 
 func _break_curtain_cloth() -> void:
-	var c: Dictionary = D.CHARS[4]
+	var c: Dictionary = _actor_def("feiling")
 	player.cloth_layers = maxi(0, int(player.get("cloth_layers", 0)) - 1)
 	player.iframe = maxf(player.iframe, 0.24)
 	var at: Vector2 = player.pos
@@ -5207,7 +6732,7 @@ func _do_afterbeat(encore: bool = false) -> void:
 				_knock(e, dir, 190.0)
 				hits += 1
 	var glow: Color = D.GOLD.lightened(0.14) if encore else D.GOLD
-	if hits > 0 and _path_rank("ati_tempo") >= 1:
+	if hits > 0 and not encore and _path_rank("ati_tempo") >= 1:
 		_add_rhythm(hits)
 	if hits > 0 and _path_rank("ati_refrain") >= 1:
 		player.skill_cd = maxf(0.0, player.skill_cd - minf(float(hits) * 0.3, 1.8))
@@ -5221,7 +6746,7 @@ func _curtain_bonus(e: Dictionary, base_dmg: float, col: Color) -> void:
 	# 接彩: once per swing, hitting a different target from the previous swing
 	# earns a small golden encore. It never triggers from skills or from the
 	# same target twice in one attack.
-	if player.char != 4 or e.dead or e.hp <= 0.0:
+	if not _is_actor("feiling") or e.dead or e.hp <= 0.0:
 		return
 	if int(player.curtain_seq) == int(player.attack_seq):
 		return
@@ -5232,7 +6757,7 @@ func _curtain_bonus(e: Dictionary, base_dmg: float, col: Color) -> void:
 	var bonus: float = base_dmg * 0.30
 	if _damage_enemy(e, bonus, D.CREAM, false, false) <= 0.0:
 		return
-	var c = D.CHARS[4]
+	var c = _actor_def("feiling")
 	_burst(e.pos, c.accent, 5, 170.0, 0.24, 2.2)
 	_add_ring(e.pos, 5.0, float(e.radius) + 22.0, D.CREAM, 0.2, 2.2)
 	_add_float(e.pos + Vector2(0.0, -e.radius - 26.0), "接彩", c.accent.lightened(0.16), 13, 0.52, 30.0)
@@ -5299,7 +6824,7 @@ func _duet_next_target(from_enemy: Dictionary, visited: Dictionary) -> Dictionar
 
 
 func _try_dash() -> void:
-	if state != STATE_PLAY or player.dash_cd > 0.0 or player.dash_t > 0.0 or player.spark_t > 0.0:
+	if state != STATE_PLAY or float(player.get("bell_stun_t", 0.0)) > 0.0 or player.dash_cd > 0.0 or player.dash_t > 0.0 or player.spark_t > 0.0:
 		return
 	var mv = _move_input()
 	var dir = mv if mv.length_squared() > 0.0 else player.facing.normalized()
@@ -5310,8 +6835,9 @@ func _try_dash() -> void:
 	player.dash_t = 0.16
 	player.dash_mark_hit = {}
 	player.dash_ring_done = false
-	player.dash_cd = 1.1
-	if player.char == 5 and _path_rank("hk_flow") >= 2:
+	player.spotlight_done = false
+	player.dash_cd = 1.1 * (0.85 if _has_trinket("boots") else 1.0)
+	if _path_rank("hk_flow") >= 2:
 		player.hk_step_t = 2.0
 	player.iframe = maxf(player.iframe, 0.23)
 	_add_ring(player.pos, 6.0, 44.0, c.accent, 0.22, 2.5)
@@ -5332,13 +6858,13 @@ func _clamped_cursor(max_dist: float, margin: float) -> Vector2:
 
 
 func _use_skill() -> bool:
+	_sync_keyboard_facing()
 	var used: bool = _use_skill_impl()
 	if used and not player.is_empty() and state == STATE_PLAY:
-		if player.char == 0:
+		if _is_actor("ati"):
 			var refrain: int = _path_rank("ati_refrain")
 			if refrain >= 2:
 				player.echo_t = 4.0
-				_add_rhythm(2)
 				_add_float(player.pos + Vector2(0.0, -50.0), "连演拍", D.GUILE_COLOR.lightened(0.15), 17, 0.55)
 			if refrain >= 3:
 				_do_afterbeat(true)
@@ -5346,7 +6872,7 @@ func _use_skill() -> bool:
 
 
 func _use_skill_impl() -> bool:
-	if state != STATE_PLAY or player.is_empty() or player.skill_cd > 0.0:
+	if state != STATE_PLAY or player.is_empty() or float(player.get("bell_stun_t", 0.0)) > 0.0 or player.skill_cd > 0.0:
 		return false
 	var ci = player.char
 	var c = D.CHARS[ci]
@@ -5357,6 +6883,11 @@ func _use_skill_impl() -> bool:
 	player.skill_cd = cd
 	player.skill_cd_max = cd
 	player.spark_ended = false
+	if _has_trinket("playbill") and bool(player.get("playbill_ready", false)):
+		player.playbill_ready = false
+		player.skill_cd = cd * 0.60
+		_add_float(player.pos + Vector2(0.0, -50.0), "节目单 · 返场冷却", D.GUILE_COLOR.lightened(0.15), 15, 0.6)
+		_add_ring(player.pos, 8.0, 44.0, D.GUILE_COLOR, 0.2, 2.4)
 	var sp = _skill_power()
 	var wd = _weapon_damage(_weapon())
 	var aim = player.facing.normalized()
@@ -5637,7 +7168,7 @@ func _apply_storm_mark(e: Dictionary, from_cloud: bool = false) -> void:
 		return
 	e.storm_marks = int(e.get("storm_marks", 0)) + 1
 	e.storm_t = 6.0
-	var c: Dictionary = D.CHARS[3]
+	var c: Dictionary = _actor_def("jingzhe")
 	_burst(e.pos, D.GUILE_COLOR.lightened(0.25), 5, 150.0, 0.28, 2.2)
 	_flair("storm_mark", e.pos, 0.0, c.accent, float(e.radius) + 16.0, 0.26)
 	if int(e.storm_marks) >= (2 if _path_rank("jz_ink") >= 2 else 4):
@@ -5645,7 +7176,7 @@ func _apply_storm_mark(e: Dictionary, from_cloud: bool = false) -> void:
 
 
 func _storm_detonate(center_e: Dictionary, allow_cloud: bool = true) -> void:
-	var c: Dictionary = D.CHARS[3]
+	var c: Dictionary = _actor_def("jingzhe")
 	var at: Vector2 = center_e.pos
 	center_e.storm_marks = 0
 	center_e.storm_t = 0.0
@@ -5691,7 +7222,7 @@ func _storm_detonate(center_e: Dictionary, allow_cloud: bool = true) -> void:
 func _tempest_strike() -> void:
 	if player.is_empty() or int(player.get("char", -1)) != 3:
 		return
-	var c: Dictionary = D.CHARS[3]
+	var c: Dictionary = _actor_def("jingzhe")
 	var origin: Vector2 = player.pos
 	var reach: float = 300.0
 	var picks: Array = []
@@ -5752,7 +7283,7 @@ func _apply_stitch(e: Dictionary) -> void:
 	if e.stitch < (2 if cut >= 2 else 3):
 		return
 	e.stitch = 1 if cut >= 2 else 0
-	var col = D.CHARS[1].accent
+	var col = _actor_def("white").accent
 	_add_float(e.pos + Vector2(0.0, -e.radius - 24.0), "锁边", col, 18, 0.75)
 	var lock_radius: float = 78.0 * (1.3 if _path_rank("white_knot") >= 3 else 1.0)
 	_add_ring(e.pos, 10.0, lock_radius, col, 0.28, 3.0)
@@ -5797,8 +7328,10 @@ func _is_guard_blocking(e: Dictionary, source_pos: Vector2) -> bool:
 	return e.dir.dot(incoming.normalized()) >= cos(deg_to_rad(60.0))
 
 
-func _damage_enemy(e: Dictionary, amount: float, color: Color = Color(0, 0, 0, 0), is_weapon: bool = false, allow_stitch: bool = true, source_pos: Variant = null) -> float:
+func _damage_enemy(e: Dictionary, amount: float, color: Color = Color(0, 0, 0, 0), is_weapon: bool = false, allow_stitch: bool = true, source_pos: Variant = null, counts_combo: bool = false) -> float:
 	if e.dead or e.hp <= 0.0:
+		return 0.0
+	if not boss_ultimate.is_empty() and int(boss_ultimate.get("uid", -1)) == int(e.uid) and bool(e.get("hidden", false)):
 		return 0.0
 	var origin: Vector2 = player.pos if source_pos == null else Vector2(source_pos)
 	var guarded: bool = _is_guard_blocking(e, origin)
@@ -5814,8 +7347,12 @@ func _damage_enemy(e: Dictionary, amount: float, color: Color = Color(0, 0, 0, 0
 		amount_f *= 1.25
 	if e.kind == "dancer" and String(e.ai) in ["recover", "muse_recover"]:
 		amount_f *= 1.25
+	if bool(e.get("is_boss", false)) and float(e.get("break_t", 0.0)) > 0.0:
+		amount_f *= float(e.get("break_vuln", 1.0))
 	if String(e.species) == "wisteria_maid" and String(e.ai) == "vine_recover":
 		amount_f *= 1.5
+	if _has_trinket("gloves") and e.hp <= e.max_hp * 0.30:
+		amount_f *= 1.25
 	# 提词鬼的纸页盾：独立血条，可被任意伤害打穿；持盾者倒下或施法者倒下即散。
 	var paper = float(e.get("paper_shield", 0.0))
 	if paper > 0.0:
@@ -5840,44 +7377,35 @@ func _damage_enemy(e: Dictionary, amount: float, color: Color = Color(0, 0, 0, 0
 	e.hp -= amount_f
 	e.flash = 0.12
 	run_stats.damage_dealt += amount_f
-	hit_chain += 1
-	best_hit_chain = maxi(best_hit_chain, hit_chain)
-	hit_chain_t = 2.2
-	hit_chain_flash = minf(1.0, hit_chain_flash + 0.8)
+	if counts_combo:
+		_record_basic_hit()
 	# Keep hit weight in flashes/particles/sound. Only larger single hits nudging
 	# the camera slightly avoids a rattling frame while holding movement keys.
 	if amount_f >= 32.0:
 		camera_shake = maxf(camera_shake, clampf(amount_f * 0.00028, 0.0, 0.022))
-	if hit_chain > 0 and hit_chain % 12 == 0:
-		player.skill_cd = maxf(0.0, float(player.skill_cd) - 0.75)
-		_add_float(player.pos + Vector2(0.0, -42.0), "全场喝彩！技能冷却 -0.75s", D.GOLD, 16, 0.95, 30.0)
-		_add_ring(player.pos, 26.0, 62.0, D.GOLD, 0.3, 2.4)
-		_play_sfx("tick", 1.4, -5.0)
 	var col = color if color.a > 0.0 else D.CREAM
 	_add_float(e.pos + Vector2(fx_rng.randf_range(-10.0, 10.0), -e.radius - 7.0), str(int(round(amount_f))), col, 15, 0.66)
 	if e.hp <= 0.0:
 		_kill_enemy(e)
 		return amount_f
-	if is_weapon and allow_stitch and player.char == 1:
+	if is_weapon and allow_stitch and _is_actor("white"):
 		_apply_stitch(e)
 	return amount_f
 
 
-func _detonate_puppet(e: Dictionary) -> void:
-	if e.dead or not bool(e.get("marked", false)):
-		return
-	e.marked = false
-	var blast_dmg: float = 32.0
-	_add_ring(e.pos, 12.0, 108.0, D.GOLD.lightened(0.18), 0.34, 4.6)
-	_burst(e.pos, D.GOLD, 24, 330.0, 0.5, 3.1)
-	_add_float(e.pos + Vector2(0.0, -e.radius - 34.0), "断线爆响！", D.GOLD.lightened(0.15), 18, 0.72)
-	_play_sfx("bell", 1.28, -7.0)
-	for o in enemies.duplicate():
-		if o.uid == e.uid or o.dead or o.hp <= 0.0:
-			continue
-		if o.pos.distance_to(e.pos) <= 102.0 + float(o.radius):
-			_damage_enemy(o, blast_dmg, D.GOLD, false, false)
-			_knock(o, (o.pos - e.pos).normalized(), 200.0)
+func _record_basic_hit() -> void:
+	hit_chain += 1
+	best_hit_chain = maxi(best_hit_chain, hit_chain)
+	hit_chain_t = 2.2
+	hit_chain_flash = minf(1.0, hit_chain_flash + 0.8)
+	if hit_chain % 12 == 0:
+		player.skill_cd = maxf(0.0, float(player.skill_cd) - 0.75)
+		_add_float(player.pos + Vector2(0.0, -42.0), "全场喝彩！技能冷却 -0.75s", D.GOLD, 16, 0.95, 30.0)
+		_add_ring(player.pos, 26.0, 62.0, D.GOLD, 0.3, 2.4)
+		_play_sfx("tick", 1.4, -5.0)
+		if _has_trinket("bell"):
+			_heal(3.0)
+			player.dash_cd = 0.0
 
 
 func _kill_enemy(e: Dictionary) -> void:
@@ -5945,10 +7473,32 @@ func _kill_enemy(e: Dictionary) -> void:
 		_play_sfx("down", 0.95 + fx_rng.randf_range(-0.08, 0.08), -10.0)
 
 
+func _apply_bell_stun(seconds: float) -> void:
+	if player.is_empty() or not bool(player.get("alive", false)):
+		return
+	player.bell_stun_t = maxf(float(player.get("bell_stun_t", 0.0)), seconds)
+	player.charging = false
+	player.charge_t = 0.0
+	player.spark_t = 0.0
+	player.fusillade_t = 0.0
+	player.dash_t = 0.0
+	_add_float(player.pos + Vector2(0.0, -48.0), "钟震眩晕", Color("#ffd37a"), 18, 0.72, 28.0)
+	_add_ring(player.pos, 14.0, 58.0, Color("#ffd37a"), 0.24, 3.0)
+
+
 func _damage_player(amount: float, from_pos: Vector2, push_distance: float = 15.0) -> bool:
 	if state != STATE_PLAY or not player.alive or player.iframe > 0.0:
 		return false
-	if player.char == 5 and bool(player.get("hk_still_guard", false)):
+	if _has_trinket("mask") and bool(player.get("mask_ready", false)):
+		# 无面面具：每间房第一次受击被脸接下，只留一秒无敌。
+		player.mask_ready = false
+		player.iframe = maxf(player.iframe, 1.0)
+		_add_float(player.pos + Vector2(0.0, -42.0), "无面面具", D.POISE_COLOR.lightened(0.15), 16, 0.7)
+		_add_ring(player.pos, 12.0, 78.0, D.POISE_COLOR, 0.32, 3.0)
+		_burst(player.pos, D.POISE_COLOR.lightened(0.2), 12, 240.0, 0.34, 2.6)
+		_play_sfx("tick", 1.1, -8.0)
+		return false
+	if _is_actor("huike") and bool(player.get("hk_still_guard", false)):
 		# 停格石台的一击护盾：整次攻击（无论原本多少伤害）都由它吃下。
 		# 与普通耐久盾分开结算，避免把整次伤害继续扣进生命。
 		player.hk_still_guard = false
@@ -5959,7 +7509,7 @@ func _damage_player(amount: float, from_pos: Vector2, push_distance: float = 15.
 		_burst(player.pos, D.GUILE_COLOR.lightened(0.24), 10, 210.0, 0.3, 2.4)
 		_play_sfx("tick", 0.92, -9.0)
 		return true
-	if player.char == 5 and float(player.get("hk_shield", 0.0)) > 0.0:
+	if _is_actor("huike") and float(player.get("hk_shield", 0.0)) > 0.0:
 		var hk_used: float = minf(float(player.hk_shield), amount)
 		player.hk_shield = float(player.hk_shield) - hk_used
 		amount -= hk_used
@@ -5976,20 +7526,39 @@ func _damage_player(amount: float, from_pos: Vector2, push_distance: float = 15.
 			player.iframe = maxf(player.iframe, 0.16)
 			_play_sfx("tick", 0.86, -12.0)
 			return true
-	if player.char == 4 and _path_rank("fl_rain") >= 1 and int(player.get("cloth_layers", 0)) > 0 and float(player.get("cloth_expire", 0.0)) > 0.0:
+	if _path_rank("fl_rain") >= 1 and int(player.get("cloth_layers", 0)) > 0 and float(player.get("cloth_expire", 0.0)) > 0.0:
 		_break_curtain_cloth()
 		return true
-	if player.char == 2 and _path_rank("xiang_guard") >= 1 and bool(player.get("guard_ready", false)):
+	if _path_rank("xiang_guard") >= 1 and bool(player.get("guard_ready", false)):
 		player.guard_ready = false
 		player.guard_cd = 12.0
 		player.iframe = maxf(player.iframe, 0.25)
 		_break_guard()
 		return true
 	var dmg = amount * _taken_multiplier()
+	if boss_lab_active:
+		# Keep the real hit response (flash, knockback and cooldown) so a trial
+		# shows where and when the boss connected, but never subtract health.
+		player.flash = 0.2
+		player.iframe = maxf(float(player.get("iframe", 0.0)), 0.62)
+		hit_chain = 0
+		hit_chain_t = 0.0
+		camera_shake = maxf(camera_shake, 0.075)
+		screen_flash = 0.5
+		flash_color = D.ROSE
+		_add_float(player.pos + Vector2(0.0, -30.0), "试招无敌 · 本应 -%d" % int(round(dmg)), D.GOLD, 17, 0.85)
+		_burst(player.pos, D.ROSE, 7, 210.0, 0.36, 2.8)
+		_play_sfx("hurt", 1.0, -2.0)
+		var lab_push: Vector2 = player.pos - from_pos
+		if lab_push.length_squared() > 1.0 and push_distance > 0.0:
+			player.pos = _constrain_player(player.pos + lab_push.normalized() * push_distance)
+		return true
 	player.hp -= dmg
 	run_stats.hits_taken += 1
+	if _has_trinket("buzzer"):
+		player.buzzer_t = 3.0
 	player.flash = 0.2
-	player.iframe = 0.62
+	player.iframe = maxf(float(player.get("iframe", 0.0)), 0.62)
 	hit_chain = 0
 	hit_chain_t = 0.0
 	camera_shake = maxf(camera_shake, 0.075)
@@ -6003,7 +7572,7 @@ func _damage_player(amount: float, from_pos: Vector2, push_distance: float = 15.
 		if push_distance > 0.0:
 			player.pos = _constrain_player(player.pos + push.normalized() * push_distance)
 	if player.hp <= 0.0:
-		if player.char == 2 and player.second_wind:
+		if player.second_wind:
 			player.hp = 1.0
 			player.second_wind = false
 			player.iframe = 1.2
@@ -6032,7 +7601,7 @@ func _damage_player(amount: float, from_pos: Vector2, push_distance: float = 15.
 
 func _break_guard() -> void:
 	var at: Vector2 = player.pos
-	var c: Dictionary = D.CHARS[2]
+	var c: Dictionary = _actor_def("xiang")
 	var guard_rank: int = _path_rank("xiang_guard")
 	var guard_power: float = _weapon_damage(_weapon())
 	player.guard_break_seq = int(player.get("guard_break_seq", 0)) + 1
@@ -6074,6 +7643,7 @@ func _break_guard() -> void:
 
 
 func _player_die() -> void:
+	boss_ultimate.clear()
 	player.alive = false
 	state = STATE_DEAD
 	_settle_run(false)
@@ -6098,6 +7668,8 @@ func _fire_fan(origin: Vector2, angle: float, count: int, spread: float, speed: 
 
 
 func _enemy_bullet(pos: Vector2, vel: Vector2, dmg: float, radius: float, color: Color, floor_shape: bool = true, shape_override: String = "") -> Dictionary:
+	if e_bullets.size() >= MAX_ENEMY_BULLETS:
+		e_bullets.pop_front()
 	var shape_id = shape_override if shape_override != "" else (D.BULLET_SHAPES[night_i] if floor_shape else "note")
 	var shot := {
 		"pos": pos, "vel": vel, "damage": dmg, "radius": radius, "color": color,
@@ -6212,6 +7784,8 @@ func _update_enemy_bullets(dt: float) -> void:
 
 
 func _enemy_fx_add(shape_id: String, center: Vector2, windup: float, active: float, linger: float, dmg: float, color: Color, opts: Dictionary = {}) -> Dictionary:
+	if enemy_fx.size() >= MAX_ENEMY_FX:
+		return {}
 	var f: Dictionary = opts.duplicate(true)
 	f["id"] = enemy_fx_seq
 	enemy_fx_seq += 1
@@ -6273,6 +7847,15 @@ func _enemy_fx_hit_test(f: Dictionary, point: Vector2) -> bool:
 func _update_enemy_fx(dt: float) -> void:
 	for i in range(enemy_fx.size() - 1, -1, -1):
 		var f: Dictionary = enemy_fx[i]
+		if f.has("follow_uid"):
+			var owner: Dictionary = _find_enemy_by_uid(int(f.follow_uid))
+			if owner.is_empty() or bool(owner.get("dead", false)) or float(owner.get("stun_t", 0.0)) > 0.0:
+				enemy_fx.remove_at(i)
+				continue
+			# Keep the locked facing, but let the origin travel with the caster.
+			# A shove therefore carries the warning/active fan with the enemy
+			# instead of leaving a ghost cone behind on the old tile.
+			f.pos = owner.pos
 		f.age = float(f.age) + dt
 		var windup: float = float(f.windup)
 		var active: float = float(f.active)
@@ -6455,6 +8038,11 @@ func _update_player_bullets(dt: float) -> void:
 		var was_bounced: bool = bool(b.get("bounced", false))
 		var duet_chained: bool = false
 		var twin_chained: bool = false
+		if not remove_it and _try_boss_ultimate_interaction(b):
+			# The aimed shot breaks the special stage mechanism instead of passing
+			# through to the boss. Every ordinary projectile follows this path, so
+			# the interaction stays available to every ranged build.
+			remove_it = true
 		if not remove_it:
 			var p_hit: Dictionary = _pillar_segment_hit(old_pos, b.pos, float(b.radius))
 			if not p_hit.is_empty():
@@ -6480,17 +8068,17 @@ func _update_player_bullets(dt: float) -> void:
 					hit_dmg *= float(b.get("return_mult", 1.0))
 				if b.kind == "shuriken" and int(e.get("storm_marks", 0)) > 0:
 					hit_dmg *= 1.25
-				if b.vis == "silkline" and player.char == 1:
+				if b.vis == "silkline":
 					if _path_rank("white_cut") >= 1 and e.hp <= e.max_hp * 0.30:
 						hit_dmg *= 1.3
 					if _path_rank("white_knot") >= 3 and _in_knot(e):
 						hit_dmg *= 1.3
-				var dealt = _damage_enemy(e, hit_dmg, b.color, true, true)
+				var dealt = _damage_enemy(e, hit_dmg, b.color, true, true, null, bool(b.get("basic_attack", false)))
 				if dealt > 0.0:
 					if b.kind == "chrono" and not e.dead and e.hp > 0.0:
 						e.slow_t = maxf(e.slow_t, float(b.get("return_slow", 1.25)) if bool(b.get("returning", false)) else 0.75)
 						_huike_mark(e)
-					if b.kind == "twin" and player.char == 4:
+					if b.kind == "twin":
 						b["hit_any"] = true
 						_handle_twin_hit(e, b, hit_dmg)
 					var dir = (e.pos - b.pos).normalized()
@@ -6498,16 +8086,16 @@ func _update_player_bullets(dt: float) -> void:
 						dir = Vector2.from_angle(b.rot)
 					_knock(e, dir, b.knock)
 					_burst(e.pos, b.color, 3, 110.0, 0.24, 2.0)
-					if b.kind == "drumwave" and player.char == 0:
+					if b.kind == "drumwave":
 						if bool(b.get("heavy", false)) and not bool(b.get("heavy_done", false)):
 							b.heavy_done = true
 							_knock(e, dir, float(b.knock) * 0.35)
 							_apply_stun(e, 0.35)
 							_add_float(e.pos + Vector2(0.0, -e.radius - 24.0), "重音！", D.GOLD, 18, 0.58)
 							_heavy_echo(e, hit_dmg, dir)
-						if _path_rank("ati_tempo") >= 1:
+						if bool(b.get("basic_attack", false)) and _path_rank("ati_tempo") >= 1:
 							_add_rhythm(1)
-					if b.vis == "silkline" and player.char == 1:
+					if b.vis == "silkline":
 						var was_slowed: bool = e.slow_t > 0.0 and not e.dead
 						if _path_rank("white_needle") >= 1:
 							e.slow_t = maxf(e.slow_t, 1.1 if _path_rank("white_needle") >= 2 else 0.6)
@@ -6531,7 +8119,7 @@ func _update_player_bullets(dt: float) -> void:
 								b.hits_left = maxi(int(b.hits_left), 1)
 								b.color = D.CREAM
 								_add_ring(e.pos, 6.0, 36.0, D.CREAM, 0.2, 2.4)
-					if b.kind == "cubebolt" and player.char == 2:
+					if b.kind == "cubebolt":
 						var is_small: bool = bool(b.get("small_cube", false))
 						if _path_rank("xiang_weight") >= 1 and (not is_small or _path_rank("xiang_fan") >= 3):
 							e.crush_stacks = int(e.get("crush_stacks", 0)) + 1
@@ -6570,7 +8158,7 @@ func _update_player_bullets(dt: float) -> void:
 						_flair("thunder_spark", e.pos, fx_rng.randf_range(0.0, TAU), b.color, float(e.radius) + 25.0, 0.22)
 						_burst(e.pos, D.GUILE_COLOR.lightened(0.25), 6, 200.0, 0.3, 2.4)
 						_add_ring(e.pos, 5.0, float(e.radius) + 34.0, b.color, 0.18, 2.4)
-					elif player.char == 3 and b.kind != "jz_finish":
+					elif _is_actor("jingzhe") and b.kind != "jz_finish":
 						# 其余惊蛰投射物命中时沿用原有的叠签规则。
 						_apply_storm_mark(e)
 					if b.kind == "duet":
@@ -6605,11 +8193,11 @@ func _update_player_bullets(dt: float) -> void:
 								b.rot = bounce_dir.angle()
 								b.hits_left = 1
 								b.life = maxf(float(b.life), 0.46)
-								b.color = D.CHARS[4].accent.lightened(0.15)
+								b.color = _actor_def("feiling").accent.lightened(0.15)
 								var beat_name: String = "头彩！" if chains_done == 0 else "双响！"
 								_add_float(e.pos + Vector2(0.0, -e.radius - 30.0), beat_name, D.CREAM, 17, 0.55, 30.0)
 								_add_ring(e.pos, 12.0, float(e.radius) + 52.0, D.CREAM, 0.24, 3.0)
-								_burst(e.pos, D.CHARS[4].color, 11, 250.0, 0.3, 2.5)
+								_burst(e.pos, _actor_def("feiling").color, 11, 250.0, 0.3, 2.5)
 								_play_sfx("tick", 1.46, -7.0)
 				if b.kind == "duet":
 					if not duet_chained:
@@ -6622,7 +8210,7 @@ func _update_player_bullets(dt: float) -> void:
 						remove_it = true
 						break
 		if remove_it:
-			if b.kind == "twin" and player.char == 4 and bool(b.get("streak_required", false)) and not bool(b.get("hit_any", false)) and int(b.get("volley_seq", -1)) == int(player.get("twin_volley_seq", -2)):
+			if b.kind == "twin" and bool(b.get("streak_required", false)) and not bool(b.get("hit_any", false)) and int(b.get("volley_seq", -1)) == int(player.get("twin_volley_seq", -2)):
 				player.streak = 0
 			p_bullets.remove_at(i)
 
@@ -6867,18 +8455,25 @@ func _trigger_trap(z: Dictionary) -> void:
 func _add_float(pos: Vector2, text: String, color: Color, size: int = 15, life: float = 0.8, vy: float = 42.0) -> void:
 	if not bool(profile.settings.get("damage_numbers", true)) and (text.is_valid_int() or text.begins_with("+")):
 		return
-	floaters.append({"pos": pos, "text": text, "color": color, "size": size, "life": life, "max_life": life, "vy": vy})
+	if floaters.size() >= MAX_FLOATERS:
+		return
+	floaters.append({"pos": pos, "text": I18N.t(text), "color": color, "size": size, "life": life, "max_life": life, "vy": vy})
 
 
 func _add_ring(pos: Vector2, r0: float, r1: float, color: Color, life: float = 0.35, width: float = 3.0) -> void:
+	if rings.size() >= MAX_RINGS:
+		return
 	rings.append({"pos": pos, "r0": r0, "r1": r1, "color": color, "life": life, "max_life": life, "width": width})
 
 
 func _add_slash(pos: Vector2, ang: float, reach: float, arc: float, color: Color, life: float = 0.16) -> void:
+	if slashes.size() >= MAX_SLASHES:
+		return
 	slashes.append({"pos": pos, "ang": ang, "range": reach, "arc": arc, "color": color, "life": life, "max_life": life})
 
 
 func _burst(pos: Vector2, color: Color, count: int = 8, speed: float = 180.0, life: float = 0.45, size: float = 3.2) -> void:
+	count = mini(maxi(count, 0), MAX_PARTICLES - particles.size())
 	for i in range(count):
 		var a = fx_rng.randf_range(0.0, TAU)
 		var spd = speed * fx_rng.randf_range(0.25, 1.0)
@@ -6891,8 +8486,99 @@ func _burst(pos: Vector2, color: Color, count: int = 8, speed: float = 180.0, li
 
 
 func _flair(kind: String, pos: Vector2, ang: float, color: Color, radius: float = 70.0, life: float = 0.4) -> void:
+	if flairs.size() >= MAX_FLAIRS:
+		return
 	flairs.append({"kind": kind, "pos": pos, "ang": ang, "color": color, "radius": radius,
 		"life": life, "max_life": life})
+
+
+func _add_ground_break_fx(world_pos: Vector2, strength: float = 1.0, seed_value: int = 1) -> void:
+	var gr := RandomNumberGenerator.new()
+	gr.seed = seed_value
+	var bounds: Rect2 = _room_rect(room_i).grow(-18.0)
+	var lines: Array = []
+	var root_count: int = 9 + gr.randi_range(0, 2)
+	for ri in range(root_count):
+		var base_ang: float = TAU * float(ri) / float(root_count) + gr.randf_range(-0.22, 0.22)
+		var seg_count: int = gr.randi_range(3, 5)
+		var target_len: float = gr.randf_range(55.0, 128.0) * strength
+		var cur: Vector2 = world_pos + Vector2.from_angle(base_ang) * gr.randf_range(7.0, 17.0)
+		var pts := PackedVector2Array([cur])
+		var ang: float = base_ang
+		for _si in range(seg_count):
+			ang += gr.randf_range(-0.32, 0.32)
+			var step: float = target_len / float(seg_count) * gr.randf_range(0.74, 1.18)
+			cur += Vector2.from_angle(ang) * step
+			cur = Vector2(clampf(cur.x, bounds.position.x, bounds.end.x), clampf(cur.y, bounds.position.y, bounds.end.y))
+			pts.append(cur)
+		lines.append({"pts": pts, "width": gr.randf_range(3.2, 6.8) * strength})
+		if ri % 2 == 0 and pts.size() >= 3:
+			var fork_start: Vector2 = pts[gr.randi_range(1, pts.size() - 2)]
+			var fork_ang: float = ang + (1.0 if gr.randf() < 0.5 else -1.0) * gr.randf_range(0.48, 0.92)
+			var fork := PackedVector2Array([fork_start])
+			var fp: Vector2 = fork_start
+			for _fi in range(gr.randi_range(2, 3)):
+				fork_ang += gr.randf_range(-0.28, 0.28)
+				fp += Vector2.from_angle(fork_ang) * gr.randf_range(10.0, 24.0) * strength
+				fp = Vector2(clampf(fp.x, bounds.position.x, bounds.end.x), clampf(fp.y, bounds.position.y, bounds.end.y))
+				fork.append(fp)
+			lines.append({"pts": fork, "width": gr.randf_range(1.4, 2.8) * strength, "branch": true})
+	var pit := PackedVector2Array()
+	for pi in range(12):
+		var pa: float = TAU * float(pi) / 12.0
+		pit.append(world_pos + Vector2.from_angle(pa) * gr.randf_range(11.0, 20.0) * strength)
+	ground_cracks.append({"pos": world_pos, "age": 0.0, "life": 3.2, "lines": lines, "pit": pit, "seed": seed_value})
+	var palette: Array = [Color("#40353a"), Color("#6e5148"), Color("#a17b5e"), Color("#d1a269")]
+	for _di in range(14):
+		var da: float = gr.randf_range(0.0, TAU)
+		var burst: float = gr.randf_range(80.0, 245.0) * strength
+		ground_debris.append({
+			"pos": world_pos + Vector2.from_angle(da) * gr.randf_range(6.0, 24.0), "vel": Vector2.from_angle(da) * burst,
+			"z": gr.randf_range(2.0, 12.0), "vz": gr.randf_range(185.0, 390.0) * strength,
+			"rot": gr.randf_range(0.0, TAU), "spin": gr.randf_range(-8.0, 8.0),
+			"size": gr.randf_range(3.0, 8.0), "age": 0.0, "life": gr.randf_range(0.78, 1.28),
+			"color": palette[gr.randi_range(0, palette.size() - 1)],
+		})
+
+
+func _draw_ground_break_fx() -> void:
+	if diorama == null:
+		return
+	for crack in ground_cracks:
+		var fade: float = clampf((float(crack.life) - float(crack.age)) / 0.8, 0.0, 1.0)
+		if fade <= 0.0:
+			continue
+		var pit_screen := PackedVector2Array()
+		for pp in crack.pit:
+			pit_screen.append(diorama.screen_of(pp, 0.047))
+		if pit_screen.size() >= 3:
+			draw_colored_polygon(pit_screen, Color(0.075, 0.045, 0.05, 0.72 * fade))
+			var pit_outline: PackedVector2Array = pit_screen.duplicate()
+			pit_outline.append(pit_outline[0])
+			draw_polyline(pit_outline, Color(0.86, 0.62, 0.38, 0.50 * fade), 1.8, true)
+		for line in crack.lines:
+			var pts_screen := PackedVector2Array()
+			for wp in line.pts:
+				pts_screen.append(diorama.screen_of(wp, 0.046 + (0.001 if bool(line.get("branch", false)) else 0.0)))
+			if pts_screen.size() < 2:
+				continue
+			var lw: float = float(line.width)
+			draw_polyline(pts_screen, Color(0.045, 0.025, 0.035, 0.84 * fade), maxf(1.1, lw), true)
+			draw_polyline(pts_screen, Color(0.92, 0.69, 0.45, 0.44 * fade), maxf(0.8, lw * 0.24), true)
+	for chip in ground_debris:
+		var ca: float = clampf(1.0 - float(chip.age) / maxf(float(chip.life), 0.01), 0.0, 1.0)
+		if ca <= 0.0:
+			continue
+		var cp: Vector2 = diorama.screen_of(Vector2(chip.pos), 0.055 + float(chip.z))
+		var half: float = float(chip.size) * (0.72 + 0.28 * ca)
+		var rot: float = float(chip.rot)
+		var chip_poly := PackedVector2Array()
+		for v in [Vector2(-1.0, -0.5), Vector2(0.7, -0.8), Vector2(1.0, 0.6), Vector2(-0.6, 0.75)]:
+			chip_poly.append(cp + (Vector2(v) * half).rotated(rot))
+		var cc: Color = chip.color
+		draw_colored_polygon(chip_poly, Color(cc.r, cc.g, cc.b, ca))
+		var chip_outline := PackedVector2Array([chip_poly[0], chip_poly[1], chip_poly[2], chip_poly[3], chip_poly[0]])
+		draw_polyline(chip_outline, Color(1.0, 0.82, 0.58, 0.36 * ca), 1.0, true)
 
 
 func _update_effects(dt: float) -> void:
@@ -6923,6 +8609,25 @@ func _update_effects(dt: float) -> void:
 		p.vel.y += p.gravity * dt
 		p.vel *= maxf(0.0, 1.0 - p.drag * dt)
 		p.pos += p.vel * dt
+	for i in range(ground_cracks.size() - 1, -1, -1):
+		var crack: Dictionary = ground_cracks[i]
+		crack.age = float(crack.age) + dt
+		if float(crack.age) >= float(crack.life):
+			ground_cracks.remove_at(i)
+	for i in range(ground_debris.size() - 1, -1, -1):
+		var chip: Dictionary = ground_debris[i]
+		chip.age = float(chip.age) + dt
+		chip.pos = Vector2(chip.pos) + Vector2(chip.vel) * dt
+		chip.z = float(chip.z) + float(chip.vz) * dt
+		chip.vz = float(chip.vz) - 860.0 * dt
+		chip.rot = float(chip.rot) + float(chip.spin) * dt
+		if float(chip.z) <= 0.0 and float(chip.vz) < 0.0:
+			chip.z = 0.0
+			chip.vz = -float(chip.vz) * 0.28
+			chip.vel = Vector2(chip.vel) * 0.56
+			chip.spin = float(chip.spin) * 0.62
+		if float(chip.age) >= float(chip.life):
+			ground_debris.remove_at(i)
 
 
 # ---------- drawing primitives ----------
@@ -6946,34 +8651,16 @@ func _fill_round(rect: Rect2, color: Color, radius: int = 12, border: Color = Co
 
 
 func _txt(font: Font, pos: Vector2, text: String, size: int, color: Color, align: int = HORIZONTAL_ALIGNMENT_LEFT, width: float = -1.0) -> void:
-	draw_string(font, pos, text, align, width, size, color)
+	draw_string(font, pos, I18N.t(text), align, width, size, color)
 
 
 func _tw(font: Font, text: String, size: int) -> float:
-	return font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+	return font.get_string_size(I18N.t(text), HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
 
 
 func _center(font: Font, text: String, cx: float, y: float, size: int, color: Color) -> void:
 	var w = _tw(font, text, size)
-	draw_string(font, Vector2(cx - w * 0.5, y), text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, color)
-
-
-func _center_shadow(font: Font, text: String, cx: float, y: float, size: int, color: Color, shadow: Color = Color("#070710")) -> void:
-	var w = _tw(font, text, size)
-	draw_string(font, Vector2(cx - w * 0.5 + 3.0, y + 4.0), text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, shadow)
-	draw_string(font, Vector2(cx - w * 0.5, y), text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, color)
-
-
-func _center_block(font: Font, text: String, cx: float, base_y: float, size: int, color: Color, line_h: float) -> void:
-	var lines = text.split("\n")
-	for i in range(lines.size()):
-		_center(font, lines[i], cx, base_y + i * line_h, size, color)
-
-
-func _left_block(font: Font, text: String, x: float, base_y: float, size: int, color: Color, line_h: float) -> void:
-	var lines = text.split("\n")
-	for i in range(lines.size()):
-		_txt(font, Vector2(x, base_y + i * line_h), lines[i], size, color)
+	draw_string(font, Vector2(cx - w * 0.5, y), I18N.t(text), HORIZONTAL_ALIGNMENT_LEFT, -1, size, color)
 
 
 func _oval_pts(center: Vector2, rx: float, ry: float, rot: float = 0.0, n: int = 24) -> PackedVector2Array:
@@ -6999,13 +8686,6 @@ func _polyline(points: Array, color: Color, width: float = 2.0, closed: bool = f
 	draw_polyline(pts, color, width, true)
 
 
-func _keycap(x: float, y: float, label: String, size: int = 12, color: Color = D.CREAM) -> float:
-	var w = maxf(30.0, _tw(f_mono, label, size) + 16.0)
-	_fill_round(Rect2(x, y, w, 24.0), _alpha(color, 0.12), 6, _alpha(color, 0.5), 1)
-	_center(f_mono, label, x + w * 0.5, y + 16.5, size, color)
-	return w
-
-
 func _draw_shadow(pos: Vector2, radius: float, alpha: float = 0.3) -> void:
 	draw_set_transform(pos + Vector2(0.0, radius * 0.52), 0.0, Vector2(1.0, 0.36))
 	draw_circle(Vector2.ZERO, radius * 1.12, Color(0.02, 0.02, 0.05, alpha))
@@ -7029,6 +8709,7 @@ func _draw() -> void:
 		if portal_active:
 			_draw_portal()
 		ui.draw_hud()
+		_draw_boss_identities_overlay()
 		match state:
 			STATE_REWARD:
 				ui.draw_reward()
@@ -7050,6 +8731,8 @@ func _draw() -> void:
 				_draw_hit_chain()
 				if room_i == 0 and not room_active:
 					ui.draw_rest_prompt()
+			if _can_use_dressing():
+				_draw_dressing_prompt()
 			if pending_clear_reward:
 				_draw_clear_banner()
 	if run_loading > 0.0 and not is_instance_valid(loading_overlay):
@@ -7080,6 +8763,13 @@ func _draw_clear_banner() -> void:
 	_center(f_sans, "本场肃清  ·  下一场奖励即将开场", 640.0, 386.0, 14, _alpha(D.GOLD, a))
 
 
+func _draw_dressing_prompt() -> void:
+	if diorama == null:
+		return
+	var top: Vector2 = diorama.screen_of(_dressing_pos(), 2.25)
+	_center(f_sans, "化妆间  ·  按 %s 互动" % _key_name("interact"), top.x, top.y, 17, D.CREAM)
+
+
 func _draw_portal() -> void:
 	if diorama == null:
 		return
@@ -7088,9 +8778,9 @@ func _draw_portal() -> void:
 	# The gate itself is modelled in 3D by diorama (spiked brass dais and
 	# ascending light rings). Only its readable prompt remains as UI here.
 	var top: Vector2 = diorama.screen_of(portal_pos, 2.13 + pulse * 0.12)
-	_center(f_sans, "按 E  " + ("谢幕" if portal_done else "前往下一夜"), top.x, top.y, 17, D.CREAM)
+	_center(f_sans, "按 %s  " % _key_name("interact") + ("谢幕" if portal_done else "前往下一夜"), top.x, top.y, 17, D.CREAM)
 	if player.pos.distance_to(portal_pos) <= 76.0:
-		_center(f_sans, "站上传送门并按 E", top.x, top.y - 23.0, 12, c1)
+		_center(f_sans, "站上传送门并按 %s" % _key_name("interact"), top.x, top.y - 23.0, 12, c1)
 
 
 # ---------- projected effects over the 3D stage ----------
@@ -7130,13 +8820,17 @@ func _draw_world_fx_3d() -> void:
 			_draw_web_3d(z.pos, z.radius, z.color, clampf(float(z.life) * 4.0, 0.0, 1.0), z.spin)
 		elif z.kind == "knot":
 			_draw_web_3d(z.pos, z.radius, z.color, 0.8 * clampf(float(z.life) * 4.0, 0.0, 1.0), z.spin)
+	if night_i == 6:
+		_draw_lava_fx_3d()
 	if state == STATE_PLAY and not player.is_empty() and player.alive:
 		_draw_jingzhe_fx()
-		if player.char == 4:
+		if _is_actor("feiling"):
 			_draw_feiling_fx()
-		elif player.char == 5:
+		elif _is_actor("huike"):
 			_draw_huike_fx()
 		_draw_weapon_fx_3d()
+		if float(player.get("lava_burn_t", 0.0)) > 0.0:
+			_draw_lava_burn_3d()
 	for fl in flairs:
 		_draw_flair_3d(fl)
 	for r in rings:
@@ -7175,13 +8869,471 @@ func _draw_world_fx_3d() -> void:
 		draw_string(ff, fp + Vector2(1.2, 1.5), fl.text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, Color(0.03, 0.02, 0.05, minf(0.72, fa * 1.2)))
 		draw_string(ff, fp, fl.text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, _alpha(fl.color, minf(1.0, fa * 1.6)))
 	if state == STATE_PLAY and not player.is_empty() and player.alive and player.skill_cd <= 0.0:
-		if player.char == 1:
-			_draw_cast_preview_3d(D.CHARS[1].accent, 225.0, 86.0)
-		elif player.char == 2:
+		if _is_actor("white"):
+			_draw_cast_preview_3d(_actor_def("white").accent, 225.0, 86.0)
+		elif _is_actor("xiang"):
 			_draw_cast_preview_3d(D.GOLD, 195.0, 86.0)
+	if not boss_ultimate.is_empty():
+		_draw_boss_ultimate_3d()
 	_draw_enemy_feedback_3d()
 	if screen_flash > 0.0:
 		draw_rect(Rect2(0, 0, 1280, 720), _alpha(flash_color, minf(0.16, screen_flash * 0.06)))
+
+
+func _draw_lava_fx_3d() -> void:
+	if diorama == null:
+		return
+	for fi in range(room_lava.get(room_i, []).size()):
+		var field: Dictionary = room_lava[room_i][fi]
+		var seed_f: float = float(int(field.get("seed", 1)) % 97) * 0.173
+		for ti in range(field.get("tiles", []).size()):
+			var tr: Rect2 = field.tiles[ti]
+			var tc: Vector2 = tr.get_center()
+			# Two small heat tongues per converted tile. They stay inside the
+			# rectangular tile footprint, so the whole hazard still reads as
+			# molten floor rather than a separate circular prop.
+			for k in range(2):
+				var phase: float = seed_f + float(ti) * 1.37 + float(k) * 2.8
+				var a: float = phase + sin(anim_time * 0.72 + phase) * 0.28
+				var spread: float = minf(tr.size.x, tr.size.y) * (0.15 + 0.05 * sin(anim_time * 0.9 + phase * 1.8))
+				var p: Vector2 = tc + Vector2.from_angle(a) * spread
+				var flick: float = 0.55 + 0.45 * sin(anim_time * 5.4 + phase * 3.0)
+				var low: Vector2 = diorama.screen_of(p, 0.11)
+				var mid: Vector2 = diorama.screen_of(p + Vector2.from_angle(a + 1.2) * (5.0 + 2.5 * flick), 0.24 + 0.09 * flick)
+				var tip: Vector2 = diorama.screen_of(p + Vector2.from_angle(a - 0.6) * (8.0 + 4.0 * flick), 0.34 + 0.14 * flick)
+				draw_line(low, mid, _alpha(Color("#ff692a"), 0.16 + 0.18 * flick), 3.0, true)
+				draw_line(low.lerp(mid, 0.35), mid.lerp(tip, 0.72), _alpha(Color("#ffd36a"), 0.32 + 0.28 * flick), 1.4, true)
+				draw_circle(tip.lerp(mid, 0.45), 1.0 + 0.7 * flick, _alpha(Color("#ffe7a2"), 0.40 + 0.28 * flick))
+
+
+func _draw_lava_burn_3d() -> void:
+	if diorama == null or player.is_empty():
+		return
+	var remain: float = clampf(float(player.get("lava_burn_t", 0.0)) / LAVA_BURN_DURATION, 0.0, 1.0)
+	var pulse: float = 0.5 + 0.5 * sin(anim_time * 15.0)
+	var c: Color = Color("#ff7a2d").lerp(Color("#ffd46d"), pulse * 0.45)
+	draw_polyline(_ring3(player.pos, 25.0 + 3.0 * pulse, 28, 0.072), _alpha(c, 0.42 + 0.34 * remain), 2.4, true)
+	draw_polyline(_ring3(player.pos, 31.0 + 2.0 * (1.0 - pulse), 26, 0.068), _alpha(Color("#ffd36a"), 0.18 + 0.20 * remain), 1.4, true)
+	for k in range(4):
+		var a: float = anim_time * 2.6 + float(k) * TAU * 0.25
+		var root: Vector2 = player.pos + Vector2.from_angle(a) * (9.0 + 2.0 * sin(anim_time * 4.0 + float(k)))
+		var sway: Vector2 = Vector2(sin(anim_time * 7.0 + float(k) * 1.7), -0.55) * (5.0 + 3.0 * pulse)
+		var low: Vector2 = diorama.screen_of(root, 0.13)
+		var mid: Vector2 = diorama.screen_of(root + sway * 0.45, 0.36 + 0.08 * pulse)
+		var tip: Vector2 = diorama.screen_of(root + sway, 0.57 + 0.10 * pulse)
+		draw_line(low, mid, _alpha(Color("#ff6a26"), 0.52 + 0.24 * remain), 3.0, true)
+		draw_line(mid, tip, _alpha(Color("#ffd06a"), 0.68 + 0.22 * pulse), 1.8, true)
+		draw_circle(tip, 1.7 + pulse, _alpha(Color("#fff0b0"), 0.64 + 0.24 * pulse))
+
+
+func _world_poly(points: Array, height: float = 0.06) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	for p in points:
+		out.append(diorama.screen_of(Vector2(p), height))
+	return out
+
+
+func _world_rect_quad(rect: Rect2, height: float = 0.06) -> PackedVector2Array:
+	return _world_poly([rect.position, Vector2(rect.end.x, rect.position.y), rect.end, Vector2(rect.position.x, rect.end.y)], height)
+
+
+func _world_band_quad(a: Vector2, b: Vector2, half_width: float, height: float = 0.07) -> PackedVector2Array:
+	var n: Vector2 = Vector2(-(b - a).y, (b - a).x).normalized() * half_width
+	return _world_poly([a + n, b + n, b - n, a - n], height)
+
+
+func _draw_split_choir_ultimate(st: Dictionary) -> void:
+	# The bodies, inhaling poses, gathered voices, core and beam are real 3D
+	# nodes in diorama.gd. Only the thin, non-damaging aim rays stay on the floor
+	# projection so the player can read the fan before each voice fires.
+	var t: float = float(st.elapsed)
+	var intro: float = float(st.intro)
+	var data: Dictionary = st.data
+	var forms: Array = data.forms
+	if t < intro:
+		return
+	for fi in range(forms.size()):
+		var form: Dictionary = forms[fi]
+		var next_t: float = float(_choir_next_fire_time(data, fi, t))
+		var wind_left: float = next_t - t
+		if wind_left < 0.0 or wind_left > 0.28:
+			continue
+		var wind_u: float = clampf(1.0 - wind_left / 0.28, 0.0, 1.0)
+		var pos: Vector2 = form.pos
+		var color: Color = form.color
+		var aim_dir: Vector2 = player.pos - pos
+		if aim_dir.length_squared() < 1.0:
+			aim_dir = Vector2.UP
+		var aim_ang: float = aim_dir.angle()
+		var count: int = int(data.fan_count)
+		var spread: float = float(data.fan_spread)
+		for gi in range(count):
+			var ga: float = aim_ang + (float(gi) - float(count - 1) * 0.5) * spread
+			var g0: Vector2 = diorama.screen_of(pos, 0.12)
+			var g1: Vector2 = diorama.screen_of(pos + Vector2.from_angle(ga) * (66.0 + 58.0 * wind_u), 0.12)
+			draw_line(g0, g1, Color(color.r, color.g, color.b, 0.12 + 0.34 * wind_u), 1.6, true)
+
+
+func _draw_red_curtain_closing(st: Dictionary, rect: Rect2) -> void:
+	var t: float = float(st.elapsed)
+	var intro: float = float(st.intro)
+	var data: Dictionary = st.data
+	var close_time: float = float(data.close_time)
+	var raw_p: float = clampf((t - intro) / maxf(close_time, 0.01), 0.0, 1.0) if t > intro else 0.0
+	var close_p: float = smoothstep(0.0, 1.0, raw_p)
+	if bool(data.get("secured", false)):
+		close_p = minf(close_p, float(data.get("secured_p", 0.0)))
+	var close_end: float = intro + close_time
+	var recover_u: float = clampf((t - close_end) / maxf(float(st.duration) - close_end, 0.01), 0.0, 1.0) if t > close_end else 0.0
+	var fade: float = 1.0 - smoothstep(0.0, 1.0, recover_u)
+	var cover: float = lerpf(0.14, 0.50, close_p)
+	var panel_w: float = rect.size.x * cover
+	var left_rect := Rect2(rect.position, Vector2(panel_w, rect.size.y))
+	var right_rect := Rect2(Vector2(rect.end.x - panel_w, rect.position.y), Vector2(panel_w, rect.size.y))
+	var gap_l: float = left_rect.end.x
+	var gap_r: float = right_rect.position.x
+	var gap_w: float = maxf(0.0, gap_r - gap_l)
+	if fade > 0.02:
+		if gap_w > 4.0:
+			var light_a: float = (0.13 + 0.10 * (1.0 - close_p)) * fade
+			draw_colored_polygon(_world_rect_quad(Rect2(Vector2(gap_l, rect.position.y + 10.0), Vector2(gap_w, rect.size.y - 20.0)), 0.050), Color(1.0, 0.71, 0.29, light_a))
+			var beam_half: float = clampf(gap_w * 0.34, 14.0, 92.0)
+			var gap_mid: float = (gap_l + gap_r) * 0.5
+			draw_colored_polygon(_world_rect_quad(Rect2(Vector2(gap_mid - beam_half, rect.position.y + 22.0), Vector2(beam_half * 2.0, rect.size.y - 44.0)), 0.058), Color(1.0, 0.91, 0.64, (0.10 + 0.08 * (1.0 - close_p)) * fade))
+		var secure_glow: float = 0.18 if bool(data.get("secured", false)) else 0.0
+		var panels: Array = [left_rect, right_rect]
+		for pi in range(2):
+			var pr: Rect2 = panels[pi]
+			if pr.size.x <= 8.0:
+				continue
+			if pr.size.x > 20.0:
+				draw_colored_polygon(_world_rect_quad(pr.grow(8.0), 0.047), Color(0.065, 0.004, 0.018, 0.20 * fade))
+			draw_colored_polygon(_world_rect_quad(pr, 0.088), Color(0.27, 0.012, 0.045, (0.30 + 0.12 * close_p) * fade))
+			var pleats: int = clampi(int(round(pr.size.x / 64.0)), 3, 11)
+			var pleat_w: float = pr.size.x / float(pleats)
+			for k in range(pleats):
+				var fold: Rect2 = Rect2(Vector2(pr.position.x + float(k) * pleat_w + pleat_w * 0.10, pr.position.y + 10.0), Vector2(maxf(3.0, pleat_w * 0.76), pr.size.y - 20.0))
+				var lit: bool = (k + pi) % 2 == 0
+				var fold_col: Color = Color(0.76, 0.055, 0.125, (0.11 + 0.07 * close_p) * fade) if lit else Color(0.13, 0.006, 0.025, (0.15 + 0.07 * close_p) * fade)
+				draw_colored_polygon(_world_rect_quad(fold, 0.101), fold_col)
+				var seam_x: float = pr.position.x + float(k + 1) * pleat_w
+				draw_colored_polygon(_world_rect_quad(Rect2(Vector2(seam_x - 2.0, pr.position.y + 13.0), Vector2(4.0, pr.size.y - 26.0)), 0.105), Color(0.10, 0.004, 0.02, 0.20 * fade))
+			var edge_x: float = pr.end.x if pi == 0 else pr.position.x
+			var hem_x: float = edge_x - 10.0 if pi == 0 else edge_x + 1.0
+			draw_colored_polygon(_world_rect_quad(Rect2(Vector2(hem_x, pr.position.y + 5.0), Vector2(9.0, pr.size.y - 10.0)), 0.118), Color(1.0, 0.66, 0.28, (0.58 + 0.26 * close_p + secure_glow) * fade))
+			draw_colored_polygon(_world_rect_quad(Rect2(Vector2(hem_x + (2.0 if pi == 0 else 3.0), pr.position.y + 5.0), Vector2(3.0, pr.size.y - 10.0)), 0.121), Color(1.0, 0.90, 0.64, (0.40 + 0.20 * close_p + secure_glow) * fade))
+			if fade > 0.02:
+				for tk in range(7):
+					var ty: float = rect.position.y + 54.0 + float(tk) * (rect.size.y - 108.0) / 6.0
+					var root_w: Vector2 = Vector2(edge_x + (-5.0 if pi == 0 else 5.0), ty)
+					var swing: float = sin(t * 5.0 + float(tk) * 0.86 + float(pi) * 1.7) * (3.2 + 3.0 * close_p)
+					var root_s: Vector2 = diorama.screen_of(root_w, 0.13)
+					var tip_s: Vector2 = diorama.screen_of(root_w + Vector2(swing, 0.0), 0.31)
+					draw_line(root_s, tip_s, Color(1.0, 0.70, 0.32, 0.58 * fade), 1.5, true)
+					draw_circle(tip_s, 2.7, Color(1.0, 0.88, 0.58, 0.72 * fade))
+		for node in data.get("nodes", []):
+			var hook_pos: Vector2 = node.pos
+			var hook_screen: Vector2 = diorama.screen_of(hook_pos, 0.182)
+			if bool(node.get("broken", false)):
+				for shard_i in range(5):
+					var shard_a: float = float(shard_i) * TAU / 5.0 + 0.35
+					var shard_p: Vector2 = hook_screen + Vector2.from_angle(shard_a) * 17.0
+					draw_line(shard_p, shard_p + Vector2.from_angle(shard_a) * 10.0, Color(1.0, 0.78, 0.38, 0.68 * fade), 2.5, true)
+			elif bool(node.get("active", false)):
+				var hook_pulse: float = 0.5 + 0.5 * sin(t * 10.0 + hook_pos.x * 0.01)
+				draw_colored_polygon(_ring3(hook_pos, 25.0 + 2.0 * hook_pulse, 26, 0.180), Color(1.0, 0.78, 0.34, 0.30 + 0.14 * hook_pulse))
+				draw_polyline(_ring3(hook_pos, 36.0, 30, 0.184), Color(1.0, 0.90, 0.58, 0.70 + 0.22 * hook_pulse), 2.4, true)
+				draw_circle(hook_screen, 6.8 + 1.6 * hook_pulse, Color(1.0, 0.95, 0.74, 0.94))
+				for hook_i in range(4):
+					var ha: float = float(hook_i) * PI * 0.5 + t * 0.8
+					draw_line(hook_screen + Vector2.from_angle(ha) * 19.0, hook_screen + Vector2.from_angle(ha) * 32.0, Color(1.0, 0.85, 0.48, 0.82), 2.2, true)
+
+
+func _draw_temple_bell_screen(base: Vector2, bell_scale: float, tilt: float, alpha: float, squash_y: float, tongue_swing: float) -> void:
+	if alpha <= 0.005:
+		return
+	var s: float = bell_scale
+	var h: float = 112.0 * s
+	var w: float = 43.0 * s
+	var bronze_dark := Color(0.20, 0.135, 0.10, alpha)
+	var bronze := Color(0.43, 0.285, 0.18, alpha)
+	var bronze_hi := Color(0.72, 0.49, 0.25, alpha * 0.86)
+	var gold := Color(0.96, 0.73, 0.34, alpha * 0.90)
+	var patina := Color(0.25, 0.55, 0.50, alpha * 0.58)
+	var patina_hi := Color(0.46, 0.72, 0.62, alpha * 0.42)
+	var P := func(x: float, y: float) -> Vector2:
+		return base + Vector2(x * w, y * h * squash_y).rotated(tilt)
+	# Broad silhouette: narrow crown, swelling shoulders and a flared temple lip.
+	var silhouette := PackedVector2Array([
+		P.call(-0.36, -0.88), P.call(-0.54, -0.77), P.call(-0.74, -0.57), P.call(-0.88, -0.34),
+		P.call(-0.98, -0.15), P.call(-1.13, -0.055), P.call(-1.10, 0.005), P.call(1.10, 0.005),
+		P.call(1.13, -0.055), P.call(0.98, -0.15), P.call(0.88, -0.34), P.call(0.74, -0.57),
+		P.call(0.54, -0.77), P.call(0.36, -0.88),
+	])
+	var outer := PackedVector2Array()
+	for p in silhouette:
+		outer.append(base + ((p as Vector2) - base) * 1.055)
+	draw_colored_polygon(outer, bronze_dark)
+	draw_colored_polygon(silhouette, bronze)
+	# Lit left shoulder and shadowed right flank give the bell a rounded body.
+	var lit_side := PackedVector2Array([P.call(-0.32, -0.84), P.call(-0.50, -0.74), P.call(-0.68, -0.56), P.call(-0.82, -0.34), P.call(-0.90, -0.17), P.call(-0.53, -0.19), P.call(-0.39, -0.43), P.call(-0.22, -0.70)])
+	draw_colored_polygon(lit_side, bronze_hi)
+	var shadow_side := PackedVector2Array([P.call(0.58, -0.73), P.call(0.68, -0.56), P.call(0.82, -0.34), P.call(0.90, -0.16), P.call(0.98, -0.065), P.call(0.27, -0.085), P.call(0.30, -0.43), P.call(0.20, -0.71)])
+	draw_colored_polygon(shadow_side, Color(0.10, 0.065, 0.055, alpha * 0.42))
+	# Oxidised verdigris gathers on the shoulder and under the relief bands.
+	for band_y in [-0.72, -0.23]:
+		var band := PackedVector2Array()
+		for step_i in range(11):
+			var u: float = float(step_i) / 10.0
+			var bx: float = lerpf(-0.68, 0.68, u)
+			var curve: float = -0.045 * sin(u * PI) + 0.018 * sin(u * TAU)
+			band.append(P.call(bx, band_y + curve))
+		draw_polyline(band, patina, 5.2 * s, true)
+		draw_polyline(band, patina_hi, 1.8 * s, true)
+	# Embossed brass belts and a wave-scroll pattern across the waist.
+	for relief_y in [-0.665, -0.49, -0.255, -0.105]:
+		var belt := PackedVector2Array()
+		for step_b in range(9):
+			var ub: float = float(step_b) / 8.0
+			belt.append(P.call(lerpf(-0.64, 0.64, ub), relief_y - 0.032 * sin(ub * PI)))
+		draw_polyline(belt, Color(0.99, 0.79, 0.42, alpha * 0.58), 2.0 * s, true)
+	# Rows of protruding bell studs. Each gets a dark under-shadow and gold crown.
+	var stud_rows: Array = [[-0.565, [-0.43, -0.215, 0.0, 0.215, 0.43]], [-0.425, [-0.52, -0.31, -0.10, 0.10, 0.31, 0.52]], [-0.30, [-0.46, -0.23, 0.0, 0.23, 0.46]]]
+	for row in stud_rows:
+		var ry3: float = float(row[0])
+		for sx in row[1]:
+			var sc: Vector2 = P.call(float(sx), ry3)
+			draw_circle(sc + Vector2(1.2, 1.5) * s, 3.25 * s, Color(0.11, 0.065, 0.045, alpha * 0.76))
+			draw_circle(sc, 2.55 * s, gold.darkened(0.18))
+			draw_circle(sc - Vector2(0.8, 0.9) * s, 0.9 * s, Color(1.0, 0.90, 0.60, alpha * 0.86))
+	# Cloud-scroll arcs between the stud rows.
+	for scroll_i in range(5):
+		var center_x: float = (float(scroll_i) - 2.0) * 0.24
+		var scroll_c: Vector2 = P.call(center_x, -0.345 + 0.012 * sin(float(scroll_i) * 1.7))
+		draw_arc(scroll_c, 6.0 * s, -2.45, 0.72, 10, Color(0.20, 0.11, 0.075, alpha * 0.64), 1.6 * s, true)
+	# Crown ears with curled dragon handles and a central gold finial.
+	for side in [-1.0, 1.0]:
+		var ear_c: Vector2 = P.call(side * 0.23, -0.935)
+		draw_arc(ear_c, 0.145 * w, 0.15, PI * 1.42, 18, bronze_dark, 6.0 * s, true)
+		draw_arc(ear_c, 0.135 * w, -0.12, PI * 1.35, 18, gold, 3.0 * s, true)
+		var curl: Vector2 = P.call(side * 0.33, -0.975)
+		draw_arc(curl, 0.075 * w, 0.1, PI * 1.72, 14, gold.darkened(0.12), 2.4 * s, true)
+	var finial: Vector2 = P.call(0.0, -0.985)
+	draw_circle(finial, 0.105 * w, bronze_dark)
+	draw_circle(finial, 0.082 * w, gold)
+	draw_circle(finial - Vector2(2.0, 2.5) * s, 0.030 * w, Color(1.0, 0.95, 0.70, alpha * 0.92))
+	# Dark open mouth, swinging bronze tongue and thick gilded lip.
+	var mouth_c: Vector2 = P.call(0.0, -0.040)
+	draw_colored_polygon(_oval_pts(mouth_c, 1.03 * w, 0.205 * w, tilt, 24), Color(0.055, 0.035, 0.035, alpha * 0.96))
+	var tongue_root: Vector2 = P.call(0.03, -0.155)
+	var tongue_tip: Vector2 = mouth_c + Vector2(tongue_swing * 8.0 * s, 0.095 * w).rotated(tilt)
+	draw_line(tongue_root, tongue_tip, Color(0.34, 0.22, 0.12, alpha * 0.94), 5.0 * s, true)
+	draw_circle(tongue_tip, 0.105 * w, gold.darkened(0.08))
+	draw_circle(tongue_tip - Vector2(1.2, 1.4) * s, 0.035 * w, Color(1.0, 0.93, 0.67, alpha * 0.86))
+	var lip: PackedVector2Array = _oval_pts(mouth_c, 1.08 * w, 0.235 * w, tilt, 28)
+	lip.append(lip[0])
+	draw_polyline(lip, bronze_dark, 7.0 * s, true)
+	draw_polyline(lip, gold, 3.2 * s, true)
+	for glint_i in range(5):
+		var ga: float = -2.35 + float(glint_i) * 0.38
+		var gp: Vector2 = mouth_c + Vector2(cos(ga) * 1.0 * w, sin(ga) * 0.21 * w).rotated(tilt)
+		draw_circle(gp, 2.0 * s, Color(1.0, 0.92, 0.64, alpha * (0.72 - 0.08 * float(glint_i))))
+
+
+func _draw_temple_bell_ultimate(st: Dictionary) -> void:
+	var t: float = float(st.elapsed)
+	var data: Dictionary = st.data
+	var stage: int = int(data.get("stage", 1))
+	var bells: Array = data.get("bells", [])
+	# While the phase-three boss is gone, a short warm bell-shaped haze hangs in
+	# its place before the first bronze shadow drops into view.
+	if stage == 2 and t < 0.58 and not data.bells.is_empty():
+		var fog_p: Vector2 = diorama.screen_of(data.bells[0].pos, 0.46)
+		var fog_a: float = clampf(t / 0.55, 0.0, 1.0) * (1.0 - clampf((t - 0.40) / 0.18, 0.0, 1.0))
+		draw_circle(fog_p, 38.0 + 20.0 * fog_a, Color(0.94, 0.68, 0.30, 0.08 + 0.12 * fog_a))
+		draw_circle(fog_p + Vector2(0.0, 12.0), 22.0 + 16.0 * fog_a, Color(1.0, 0.85, 0.52, 0.08 + 0.12 * fog_a))
+	for bell in bells:
+		var age: float = t - float(bell.spawn_t)
+		if age < 0.0:
+			continue
+		var pos: Vector2 = bell.pos
+		var radius: float = float(bell.radius)
+		var ground_p: Vector2 = diorama.screen_of(pos, 0.054)
+		var impact_age: float = age - float(bell.impact_t)
+		var life_age: float = float(bell.vanish_t) - age
+		if impact_age < 0.0:
+			var tracking: bool = t <= float(bell.track_until)
+			var locking: bool = t > float(bell.track_until) and t < float(bell.impact_t)
+			var lock_u: float = clampf((t - float(bell.track_until)) / maxf(float(bell.impact_t) - float(bell.track_until), 0.01), 0.0, 1.0)
+			var ring_col: Color = Color("#f3c269").lerp(Color("#df4e4e"), clampf((t - float(bell.track_until) + 0.085) / 0.22, 0.0, 1.0))
+			var pulse: float = 0.5 + 0.5 * sin(t * 12.0 + float(int(bell.idx)) * 1.1)
+			var ring_r: float = radius * (1.0 + 0.045 * pulse if tracking else 1.0)
+			var ring_pts: PackedVector2Array = _ring3(pos, ring_r, 48, 0.060)
+			draw_colored_polygon(ring_pts, Color(ring_col.r, ring_col.g, ring_col.b, 0.055 + (0.08 if locking else 0.025) * lock_u))
+			draw_polyline(ring_pts, Color(ring_col.r, ring_col.g, ring_col.b, 0.60 if tracking else 0.82 + 0.15 * lock_u), 2.2 + 1.4 * lock_u, true)
+			if locking:
+				var shrink_r: float = radius * lerpf(1.34, 0.96, smoothstep(0.0, 1.0, lock_u))
+				draw_polyline(_ring3(pos, shrink_r, 44, 0.065), Color(1.0, 0.76, 0.40, 0.50 + 0.42 * lock_u), 2.6 + 1.2 * lock_u, true)
+				for tick_i in range(8):
+					var ta: float = TAU * float(tick_i) / 8.0 + t * 0.55
+					var tp0: Vector2 = diorama.screen_of(pos + Vector2.from_angle(ta) * radius * 0.74, 0.066)
+					var tp1: Vector2 = diorama.screen_of(pos + Vector2.from_angle(ta) * radius * 0.94, 0.066)
+					draw_line(tp0, tp1, Color(0.90, 0.28, 0.25, 0.56 + 0.34 * lock_u), 2.4, true)
+			var drop_start: float = float(bell.lock_until)
+			var drop_u: float = clampf((t - drop_start) / maxf(float(bell.impact_t) - drop_start, 0.01), 0.0, 1.0) if t > drop_start else 0.0
+			var air_h: float = lerpf(1.72, 0.0, drop_u * drop_u)
+			var bell_origin: Vector2 = diorama.screen_of(pos, 0.07 + air_h)
+			var fall_scale: float = radius / 82.0
+			var fall_alpha: float = clampf(0.22 + age / maxf(float(bell.track_until) - float(bell.spawn_t), 0.01) * 0.55, 0.0, 0.86)
+			var fall_tilt: float = sin(age * 4.8 + float(int(bell.idx))) * (0.075 if t < drop_start else lerpf(0.055, 0.0, drop_u))
+			var shadow_r: float = radius * lerpf(0.42, 0.90, 1.0 - air_h / 1.72)
+			draw_colored_polygon(_ring3(pos, shadow_r, 34, 0.051), Color(0.08, 0.045, 0.045, 0.10 + 0.28 * drop_u))
+			draw_colored_polygon(_ring3(pos, shadow_r * 0.58, 30, 0.052), Color(0.06, 0.035, 0.035, 0.10 + 0.20 * drop_u))
+			_draw_temple_bell_screen(bell_origin, fall_scale, fall_tilt, fall_alpha, 1.0, 0.0)
+		else:
+			var fade: float = clampf(life_age / 0.34, 0.0, 1.0)
+			if fade <= 0.0:
+				continue
+			var land_scale: float = radius / 82.0
+			var bounce_age: float = clampf(impact_age, 0.0, 0.42)
+			var squash: float = 0.875 + 0.125 * smoothstep(0.0, 0.16, bounce_age) + 0.018 * sin(bounce_age * 22.0) * exp(-bounce_age * 8.0)
+			var tongue: float = sin(impact_age * 12.5) * exp(-impact_age * 2.5) * (0.85 if stage == 1 else 0.62)
+			var land_origin: Vector2 = diorama.screen_of(pos, 0.075)
+			draw_colored_polygon(_ring3(pos, radius * 1.05, 36, 0.050), Color(0.07, 0.04, 0.045, 0.56 * fade))
+			draw_colored_polygon(_ring3(pos, radius * 0.68, 32, 0.051), Color(0.04, 0.025, 0.03, 0.46 * fade))
+			_draw_temple_bell_screen(land_origin, land_scale, 0.0, fade, squash, tongue)
+			if impact_age < 0.34:
+				var wake: float = 1.0 - impact_age / 0.34
+				draw_polyline(_ring3(pos, lerpf(radius * 0.68, radius * 1.48, impact_age / 0.34), 42, 0.068), Color(1.0, 0.78, 0.39, 0.58 * wake), 3.0, true)
+				draw_polyline(_ring3(pos, lerpf(radius * 0.45, radius * 1.15, impact_age / 0.34), 38, 0.071), Color(1.0, 0.92, 0.67, 0.40 * wake), 1.8, true)
+
+
+func _draw_boss_ultimate_3d() -> void:
+	if diorama == null or boss_ultimate.is_empty():
+		return
+	var st: Dictionary = boss_ultimate
+	var kind: String = String(st.kind)
+	var t: float = float(st.elapsed)
+	var intro: float = float(st.intro)
+	var data: Dictionary = st.data
+	var accent: Color = D.FLOORS[clampi(night_i, 0, D.FLOORS.size() - 1)].accent2
+	var rect: Rect2 = _room_rect(room_i)
+	match kind:
+		"red_curtain":
+			_draw_red_curtain_closing(st, rect)
+		"four_choirs":
+			_draw_split_choir_ultimate(st)
+		"zero_bell":
+			# Temple bells, target sigils, impact rings, stone chips and floor
+			# fractures are real world-space meshes in diorama.gd.
+			pass
+		"drowned_cyclone":
+			# Waves, depth spiral, coral anchors and impact droplets are real 3D
+			# meshes synchronised by diorama._sync_diva_current_3d().
+			pass
+		"four_masks":
+			var positions: Array = data.positions
+			var pulse: float = 0.5 + 0.5 * sin(t * PI * 2.0)
+			for i in range(positions.size()):
+				var sp3: Vector2 = diorama.screen_of(positions[i], 0.72)
+				if t < 2.20 and not bool(data.found):
+					var mask_charge: float = clampf((t - float(st.intro)) / (2.20 - float(st.intro)), 0.0, 1.0)
+					draw_circle(sp3, 35.0 + 12.0 * mask_charge, Color(0.96, 0.87, 0.68, 0.045 + 0.11 * mask_charge))
+				elif data.fired.has(i):
+					draw_circle(sp3, 39.0, Color(1.0, 0.42, 0.55, 0.14))
+				if data.fake.has(i):
+					var age: float = t - float(data.fake[i])
+					if age < 0.28:
+						sp3 += Vector2(sin(age * 77.0) * 6.0, 0.0)
+				for plume in range(3):
+					var pa: float = -0.55 + float(plume) * 0.55
+					var pp3: Vector2 = sp3 + Vector2(sin(pa) * 23.0, -28.0 - cos(pa) * 12.0)
+					var petal := PackedVector2Array([pp3 + Vector2(-5.0, 7.0), pp3 + Vector2(0.0, -13.0), pp3 + Vector2(6.0, 7.0)])
+					draw_colored_polygon(petal, Color(0.90, 0.74, 0.60, 0.62))
+				draw_colored_polygon(_oval_pts(sp3, 25.0, 32.0, 0.0, 22), Color(0.96, 0.90, 0.83, 0.90))
+				draw_colored_polygon(_oval_pts(sp3 + Vector2(-9.0, -3.0), 7.0, 3.4, -0.12, 14), Color(0.12, 0.09, 0.15, 0.90))
+				draw_colored_polygon(_oval_pts(sp3 + Vector2(9.0, -3.0), 7.0, 3.4, 0.12, 14), Color(0.12, 0.09, 0.15, 0.90))
+				draw_colored_polygon(_oval_pts(sp3 + Vector2(0.0, 11.0), 5.0, 2.4, 0.0, 12), Color(0.65, 0.20, 0.27, 0.88))
+				var is_true: bool = i == int(data.true_i)
+				var feather_a: float = (0.48 + 0.48 * pulse) if is_true else 0.34
+				var feather_c: Color = Color(1.0, 0.97, 0.84) if is_true else Color(0.72, 0.74, 0.80)
+				draw_colored_polygon(_oval_pts(sp3 + Vector2(0.0, -17.0), 3.8, 10.0, 0.0, 12), Color(feather_c.r, feather_c.g, feather_c.b, feather_a))
+		"paper_moon_bloom":
+			var cc3: Vector2 = data.center
+			var rot: float = float(data.rotation)
+			var half_ang: float = PI * 0.125 - 0.012
+			var petal_outer := 820.0
+			for i in range(8):
+				var ca: float = rot + float(i) * PI * 0.25
+				var wedge := PackedVector2Array()
+				for k in range(9):
+					var aa2: float = ca - half_ang + 2.0 * half_ang * float(k) / 8.0
+					wedge.append(diorama.screen_of(cc3 + Vector2.from_angle(aa2) * petal_outer, 0.075))
+				for k in range(8, -1, -1):
+					var aa3: float = ca - half_ang * 0.84 + 2.0 * half_ang * 0.84 * float(k) / 8.0
+					wedge.append(diorama.screen_of(cc3 + Vector2.from_angle(aa3) * 40.0, 0.075))
+				if i % 2 == 0:
+					draw_colored_polygon(wedge, Color(0.97, 0.91, 0.70, 0.25))
+				else:
+					draw_colored_polygon(wedge, Color(0.16, 0.055, 0.19, 0.46))
+					var core := PackedVector2Array()
+					for k in range(9):
+						var ac: float = ca - half_ang * 0.62 + 2.0 * half_ang * 0.62 * float(k) / 8.0
+						core.append(diorama.screen_of(cc3 + Vector2.from_angle(ac) * 690.0, 0.08))
+					for k in range(8, -1, -1):
+						var ac2: float = ca - half_ang * 0.50 + 2.0 * half_ang * 0.50 * float(k) / 8.0
+						core.append(diorama.screen_of(cc3 + Vector2.from_angle(ac2) * 250.0, 0.08))
+					draw_colored_polygon(core, Color(0.92, 0.31, 0.48, 0.15))
+			# Final moon-bloom range: the whole room is tinted as the blast zone,
+			# while the crane's single white petal is restored brighter on top.
+			if t >= 3.20:
+				var moon_charge: float = clampf((t - 3.20) / 0.80, 0.0, 1.0) if not bool(data.final_done) else clampf(1.0 - (t - 4.00) / 0.50, 0.0, 1.0)
+				if moon_charge > 0.0:
+					draw_colored_polygon(_world_rect_quad(rect.grow(36.0), 0.06), Color(0.95, 0.82, 0.55, 0.055 + 0.17 * moon_charge))
+					var safe_ang: float = float(data.target)
+					var safe_petal := PackedVector2Array()
+					for k in range(11):
+						var sa: float = safe_ang - half_ang * 1.05 + 2.0 * half_ang * 1.05 * float(k) / 10.0
+						safe_petal.append(diorama.screen_of(cc3 + Vector2.from_angle(sa) * petal_outer, 0.085))
+					for k in range(10, -1, -1):
+						var sb: float = safe_ang - half_ang * 0.96 + 2.0 * half_ang * 0.96 * float(k) / 10.0
+						safe_petal.append(diorama.screen_of(cc3 + Vector2.from_angle(sb) * 40.0, 0.085))
+					draw_colored_polygon(safe_petal, Color(1.0, 0.97, 0.82, 0.26 + 0.22 * moon_charge))
+			if rot > 0.01 or t >= 3.20:
+				var bird_ang: float = float(data.target) if t >= 3.20 else rot
+				var bird_sp: Vector2 = diorama.screen_of(cc3 + Vector2.from_angle(bird_ang) * 190.0, 0.28)
+				draw_colored_polygon(_oval_pts(bird_sp, 3.0, 13.0, bird_ang + PI * 0.5, 14), Color(1.0, 0.99, 0.92, 0.95))
+				draw_colored_polygon(_oval_pts(bird_sp + Vector2.from_angle(bird_ang + 1.1) * 8.0, 3.0, 8.0, bird_ang + 0.8, 12), Color(1.0, 0.98, 0.88, 0.88))
+		"molten_pour":
+			var boss: Dictionary = _find_enemy_by_uid(int(st.uid))
+			if not boss.is_empty():
+				var from_s: Vector2 = diorama.screen_of(boss.pos, 1.45)
+				var to_s: Vector2 = diorama.screen_of(data.pour, 0.26)
+				var stream_on: bool = t >= intro and t < 5.95
+				if stream_on:
+					for k in range(42):
+						var u: float = float(k) / 41.0
+						var pp4: Vector2 = from_s.lerp(to_s, u)
+						pp4 += Vector2(sin(t * 10.0 + u * 11.0), 0.0) * (2.0 + 5.0 * u)
+						var rr4: float = lerpf(3.5, 11.0, u)
+						draw_circle(pp4, rr4 + 3.0, Color(1.0, 0.24, 0.05, 0.16))
+						draw_circle(pp4, rr4, Color(1.0, 0.57, 0.15, 0.82))
+						if k % 3 == 0:
+							draw_circle(pp4, rr4 * 0.42, Color(1.0, 0.95, 0.70, 0.90))
+					var splash: float = 0.5 + 0.5 * sin(t * 18.0)
+					draw_circle(to_s, 20.0 + 4.0 * splash, Color(1.0, 0.35, 0.08, 0.22))
+					draw_circle(to_s, 11.0 + 2.0 * splash, Color(1.0, 0.78, 0.28, 0.92))
+					draw_circle(to_s - Vector2(2.0, 2.0), 5.0, Color(1.0, 0.97, 0.76, 0.96))
+					for drop_i in range(5):
+						var da: float = float(drop_i) * 1.39 + t * 1.7
+						var dp: Vector2 = to_s + Vector2.from_angle(da) * (15.0 + 8.0 * splash)
+						draw_circle(dp, 2.0 + float(drop_i % 2), Color(1.0, 0.66, 0.20, 0.72))
+	var banner := Rect2(315.0, 146.0, 650.0, 52.0)
+	draw_rect(Rect2(banner.position + Vector2(0.0, 3.0), banner.size), Color(0.02, 0.015, 0.04, 0.66))
+	draw_rect(banner, Color(0.055, 0.035, 0.075, 0.92))
+	draw_rect(banner, _alpha(accent, 0.84), false, 1.2)
+	_center(f_display, "专属大招 · %s" % String(st.name), 640.0, banner.position.y + 20.0, 16, D.CREAM.lightened(0.08))
+	_center(f_sans, String(st.hint), 640.0, banner.position.y + 41.0, 12, _alpha(D.CREAM, 0.88))
 
 
 func _draw_enemy_feedback_3d() -> void:
@@ -7192,6 +9344,8 @@ func _draw_enemy_feedback_3d() -> void:
 	for e in enemies:
 		if bool(e.get("dead", false)) or float(e.get("spawn_t", 0.0)) > 0.0:
 			continue
+		if bool(e.get("is_boss", false)):
+			continue
 		var kind := String(e.kind)
 		if kind == "prompter" and String(e.ai) == "focus":
 			_draw_prompt_arcs_3d(e)
@@ -7200,6 +9354,73 @@ func _draw_enemy_feedback_3d() -> void:
 				_draw_silk_wind_3d(e)
 			elif String(e.ai) == "hook":
 				_draw_silk_whip_3d(e)
+
+
+func _draw_boss_identities_overlay() -> void:
+	if state != STATE_PLAY:
+		return
+	for e in enemies:
+		if bool(e.get("dead", false)) or float(e.get("spawn_t", 0.0)) > 0.0 or not bool(e.get("is_boss", false)):
+			continue
+		if not boss_ultimate.is_empty() and int(boss_ultimate.get("uid", -1)) == int(e.uid):
+			continue
+		_draw_boss_identity_3d(e)
+
+
+func _draw_boss_identity_3d(e: Dictionary) -> void:
+	# A boss needs to read as a boss before the name bar is found. This crowned
+	# world-space tag follows the rig and uses different scale for a miniboss
+	# and an act owner, while leaving the actual 3D silhouette unobscured.
+	if diorama == null:
+		return
+	var big: bool = not bool(e.get("boss_mini", false))
+	var accent: Color = D.FLOORS[clampi(night_i, 0, D.FLOORS.size() - 1)].accent2
+	# Project the sculpted crown's actual world height after the rig's current
+	# air offset, bob and pulse scale. The tag therefore stays glued to the head
+	# through lunges, leaps and knockback instead of drifting to one side.
+	var anchor_height: float = 3.08 if big else 2.42
+	var view: Dictionary = diorama.enemy_views.get(int(e.uid), {})
+	if not view.is_empty():
+		var root: Node3D = view.get("root", null)
+		var rig: Node3D = view.get("rig", null)
+		if is_instance_valid(root) and is_instance_valid(rig):
+			var local_top: float = float(root.get_meta("visual_top", anchor_height))
+			anchor_height = root.position.y + (rig.position.y + local_top) * root.scale.y
+	var anchor: Vector2 = diorama.screen_of(e.pos, anchor_height)
+	var role: String = "场主" if big else "小头目"
+	var label := "%s  ·  %s" % [role, String(e.name)]
+	var font_size: int = 15 if big else 13
+	var tw: float = _tw(f_display if big else f_sans, label, font_size)
+	var half_w: float = tw * 0.5 + 24.0
+	# Only clamp against real screen/HUD edges; never apply an artificial
+	# horizontal offset that would detach the badge from its owner.
+	var tag := Vector2(clampf(anchor.x, 20.0 + half_w, 1260.0 - half_w), maxf(anchor.y - 2.0, 168.0))
+	var box := Rect2(tag.x - half_w, tag.y - 24.0, tw + 48.0, 26.0 if big else 23.0)
+	# Dark backing keeps the tag legible over bright lava and skill trails.
+	draw_rect(Rect2(box.position + Vector2(0.0, 3.0), box.size), Color(0.03, 0.02, 0.05, 0.72))
+	draw_rect(box, Color(0.07, 0.045, 0.085, 0.92))
+	draw_rect(box, _alpha(accent, 0.78), false, 1.2)
+	draw_rect(Rect2(box.position, Vector2(4.0, box.size.y)), _alpha(accent, 0.98))
+	_center(f_display if big else f_sans, label, tag.x, box.position.y + (17.5 if big else 16.0), font_size, D.CREAM)
+	# Crown: a three-peak gold silhouette with a pulsing furnace gem. Extra
+	# wing strokes for the act owner make the two boss ranks distinct at a glance.
+	var crown_y: float = tag.y - 30.0
+	var w: float = 14.0 if big else 11.0
+	var crown := PackedVector2Array([
+		Vector2(tag.x - w, crown_y + 8.0), Vector2(tag.x - w * 0.78, crown_y - 5.0),
+		Vector2(tag.x - w * 0.30, crown_y + 2.0), Vector2(tag.x, crown_y - 10.0),
+		Vector2(tag.x + w * 0.30, crown_y + 2.0), Vector2(tag.x + w * 0.78, crown_y - 5.0),
+		Vector2(tag.x + w, crown_y + 8.0),
+	])
+	draw_colored_polygon(crown, accent.lightened(0.12))
+	draw_polyline(PackedVector2Array([crown[0], crown[1], crown[2], crown[3], crown[4], crown[5], crown[6]]), _alpha(D.CREAM, 0.74), 1.2, true)
+	draw_circle(Vector2(tag.x, crown_y + 2.0), 2.6 + 0.5 * sin(anim_time * 8.0), D.ROSE.lightened(0.18))
+	if big:
+		for side in [-1.0, 1.0]:
+			var a := Vector2(tag.x + side * 20.0, crown_y + 1.0)
+			var b := Vector2(tag.x + side * 31.0, crown_y - 5.0)
+			var c := Vector2(tag.x + side * 26.0, crown_y + 8.0)
+			draw_polyline(PackedVector2Array([a, b, c]), _alpha(accent, 0.78), 1.6, true)
 
 
 func _draw_prompt_arcs_3d(e: Dictionary) -> void:
@@ -7375,7 +9596,7 @@ func _draw_screen_bolt(a: Vector2, b: Vector2, seed: float, color: Color, alpha:
 
 
 func _draw_huike_fx() -> void:
-	if int(player.char) != 5 or diorama == null:
+	if not _is_actor("huike") or diorama == null:
 		return
 	var brass: Color = D.GOLD.lightened(0.14)
 	var aqua: Color = D.GUILE_COLOR.lightened(0.2)
@@ -7474,9 +9695,9 @@ func _draw_weapon_fx_3d() -> void:
 
 
 func _draw_jingzhe_fx() -> void:
-	var c: Dictionary = D.CHARS[3]
+	var c: Dictionary = _actor_def("jingzhe")
 	var cyan: Color = D.GUILE_COLOR
-	if int(player.char) == 3:
+	if _is_actor("jingzhe"):
 		var tempest: float = float(player.get("tempest_t", 0.0))
 		if tempest > 0.0:
 			var fade: float = clampf(tempest / 0.35, 0.0, 1.0)
@@ -7619,7 +9840,7 @@ func _draw_confetti_rain_3d(z: Dictionary) -> void:
 
 
 func _draw_feiling_fx() -> void:
-	if int(player.char) != 4:
+	if not _is_actor("feiling"):
 		return
 	_draw_feiling_bullets_3d()
 	var rose: Color = D.ROSE.lightened(0.12)
@@ -7681,7 +9902,7 @@ func _draw_feiling_fx() -> void:
 		draw_circle(foot_s + Vector2.from_angle(-PI * 0.5 + TAU * prog) * 39.0, 3.0, D.CREAM)
 	# Decorative, short-lived music-hall notes peeling off the twin pistols'
 	# afterimages. They are tied to the attack sequence so idle is quiet.
-	if float(player.get("attack_cd", 0.0)) > 0.0 and int(player.char) == 4:
+	if float(player.get("attack_cd", 0.0)) > 0.0 and _is_actor("feiling"):
 		var a = float(player.get("attack_seq", 0)) * 0.19 + anim_time
 		var hand_l: Vector2 = diorama.screen_of(player.pos + player.facing.rotated(0.42) * 23.0, 0.42)
 		var hand_r: Vector2 = diorama.screen_of(player.pos + player.facing.rotated(-0.42) * 23.0, 0.42)
@@ -8033,120 +10254,7 @@ func _draw_cast_preview_3d(color: Color, reach: float, radius: float) -> void:
 	draw_circle(diorama.screen_of(target, 0.06), 3.0, _alpha(color, 0.7))
 
 
-# ---------- main menu ----------
-func _draw_menu_backdrop() -> void:
-	draw_rect(Rect2(0, 0, 1280, 720), Color("#0c0b15"))
-	for i in range(8):
-		var rr = 610.0 - i * 64.0
-		draw_circle(Vector2(280.0, 220.0), rr, Color(0.86, 0.29, 0.39, 0.014))
-	# Soft spotlights & dust behind everything.
-	_poly([Vector2(270, -30), Vector2(470, -30), Vector2(900, 720), Vector2(480, 720)], Color(0.96, 0.75, 0.51, 0.022))
-	_poly([Vector2(900, -30), Vector2(1040, -30), Vector2(1300, 720), Vector2(1060, 720)], Color(0.56, 0.42, 0.9, 0.022))
-	for d in dust:
-		var yy = fposmod(float(d.y) + anim_time * float(d.sp), 720.0)
-		var xx = float(d.x) + sin(anim_time * 0.35 + float(d.ph)) * float(d.amp)
-		var a = 0.12 + 0.14 * sin(anim_time * 0.8 + float(d.ph))
-		draw_circle(Vector2(xx, yy), float(d.r), Color(0.98, 0.86, 0.67, maxf(0.0, a)))
-	# Heavy velvet side curtains.
-	var curtain_cols = [Color("#2b1424"), Color("#371a2d"), Color("#261121"), Color("#3c1c32"), Color("#2e1628"), Color("#34192d")]
-	for side in range(2):
-		for i in range(6):
-			var x0 = float(i) * 33.0
-			var sway = sin(anim_time * 0.45 + i * 0.7) * 7.0
-			var pts = [
-				Vector2(x0, 0.0), Vector2(x0 + 38.0, 0.0),
-				Vector2(x0 + 42.0 + sway, 720.0), Vector2(x0 - 6.0, 720.0),
-			]
-			if side == 1:
-				for k in range(pts.size()):
-					pts[k] = Vector2(1280.0 - pts[k].x, pts[k].y)
-			_poly(pts, curtain_cols[(i + side) % curtain_cols.size()])
-		# rope tie
-		var rope_x = 6.0 if side == 0 else 1274.0
-		draw_line(Vector2(rope_x, 108.0), Vector2(rope_x + (145.0 if side == 0 else -145.0), 154.0), _alpha(D.GOLD, 0.22), 2.0, true)
-	# Top valance
-	draw_rect(Rect2(0, 0, 1280, 25), Color("#160d19"))
-	for i in range(22):
-		var cx = i * 62.0 + 20.0
-		draw_arc(Vector2(cx, 22.0), 30.0, 0.0, PI, 12, Color("#3c1c32"), 6.0, true)
-		draw_circle(Vector2(cx, 52.0), 2.6, _alpha(D.GOLD, 0.45))
-	# Vignette darkening at bottom corners.
-	_poly([Vector2(0, 610), Vector2(350, 720), Vector2(0, 720)], Color(0.02, 0.02, 0.03, 0.38))
-	_poly([Vector2(1280, 610), Vector2(930, 720), Vector2(1280, 720)], Color(0.02, 0.02, 0.03, 0.38))
-
-
-func _draw_menu() -> void:
-	# Title block.
-	_txt(f_sans, Vector2(64, 36), "终 场 剧 院   呈 献", 12, Color("#d9b57d"))
-	_txt(f_mono, Vector2(228, 36), "·   NIGHT 013   ·   ONE PERFORMANCE ONLY", 10, _alpha(D.MUTED, 0.8))
-	draw_string(f_display, Vector2(60, 134), "终场铃", HORIZONTAL_ALIGNMENT_LEFT, -1, 94, Color("#070710"))
-	draw_string(f_display, Vector2(56, 130), "终场铃", HORIZONTAL_ALIGNMENT_LEFT, -1, 94, D.CREAM)
-	draw_string(f_display, Vector2(430, 88), "LAST ENCORE", HORIZONTAL_ALIGNMENT_LEFT, -1, 31, Color("#f1cb8c"))
-	draw_line(Vector2(432, 99), Vector2(705, 99), _alpha(D.GOLD, 0.42), 1.5, true)
-	_txt(f_sans, Vector2(432, 122), "三夜连台  ·  十五场戏  ·  把自己演回来", 14, Color("#c9b9bc"))
-	_txt(f_mono, Vector2(952, 38), "ROGUELIKE VARIETY SHOW", 10, _alpha(D.MUTED, 0.7))
-	_txt(f_mono, Vector2(952, 57), "THREE NIGHTS / FIFTEEN ROOMS", 10, _alpha(D.MUTED, 0.55))
-	draw_line(Vector2(62, 158), Vector2(1218, 158), _alpha(D.GOLD, 0.2), 1.0, true)
-	# Character cards.
-	for i in range(3):
-		_draw_menu_card(i)
-	# Start button.
-	var hover = MENU_START_RECT.has_point(_mouse())
-	var c = D.CHARS[menu_sel]
-	if hover:
-		_fill_round(MENU_START_RECT.grow(4.0), _alpha(c.accent, 0.13), 30)
-	_fill_round(MENU_START_RECT, Color("#f3d18d") if hover else Color("#efc477"), 26, Color("#fff1cf"), 1)
-	_center(f_sans, "登台开演   ·   ENTER", 640.0, 655.0, 19, Color("#1b111a"))
-	_center(f_sans, "1 / 2 / 3 选择角色    ·    WASD / 方向键 移动    ·    鼠标瞄准 + 左键挥击    ·    Q 技能    ·    Space 闪步    ·    Esc 暂停", 640.0, 700.0, 12, Color("#b6a8ad"))
-
-
-func _draw_menu_card(i: int) -> void:
-	var c = D.CHARS[i]
-	var base = _menu_card_rect(i)
-	var rect = base
-	var selected = (i == menu_sel)
-	var hover = base.has_point(_mouse())
-	if selected:
-		rect.position.y -= 6.0
-	# card shadow + body
-	_fill_round(Rect2(rect.position.x + 3.0, rect.position.y + 5.0, rect.size.x, rect.size.y), Color(0.01, 0.01, 0.03, 0.33), 18)
-	var bg = Color("#1c1827") if not selected else Color("#272030")
-	if hover and not selected:
-		bg = Color("#211c2f")
-	_fill_round(rect, bg, 18, _alpha(c.color, 0.95 if selected else (0.46 if hover else 0.23)), 2 if selected else 1)
-	# top accent bar
-	_fill_round(Rect2(rect.position.x + 24.0, rect.position.y + 1.0, 66.0 if selected else 36.0, 3.0), _alpha(c.accent, 0.95), 2)
-	# header row
-	_txt(f_sans, Vector2(rect.position.x + 24.0, rect.position.y + 35.0), c.role, 15, c.accent)
-	_txt(f_mono, Vector2(rect.position.x + 24.0, rect.position.y + 51.0), c.english, 8, _alpha(D.MUTED, 0.8))
-	var num_w = _tw(f_display, "01", 30)
-	_txt(f_display, Vector2(rect.end.x - 24.0 - num_w, rect.position.y + 49.0), "%02d" % (i + 1), 30, _alpha(c.color, 0.85))
-	# little underfoot stage halo + the actor illustration
-	var art_pos = rect.position + Vector2(rect.size.x * 0.5, 111.0)
-	_oval(art_pos + Vector2(0.0, 37.0), 70.0, 17.0, _alpha(c.color, 0.1))
-	draw_arc(art_pos + Vector2(0.0, 37.0), 58.0, 0.12, PI - 0.12, 24, _alpha(c.accent, 0.25), 1.5, true)
-	_draw_character(art_pos, -PI * 0.5, i, anim_time * 2.4 + i * 1.3, 0.0, 1.76)
-	# name + tagline
-	_center(f_display, c.name, rect.position.x + rect.size.x * 0.5, rect.position.y + 207.0, 34, D.CREAM)
-	_center(f_sans, c.tagline, rect.position.x + rect.size.x * 0.5, rect.position.y + 230.0, 12, Color("#d2c4bf"))
-	draw_line(Vector2(rect.position.x + 24.0, rect.position.y + 246.0), Vector2(rect.end.x - 24.0, rect.position.y + 246.0), _alpha(c.color, 0.3), 1.0, true)
-	# Passive
-	_txt(f_sans, Vector2(rect.position.x + 24.0, rect.position.y + 270.0), "被动  ·  " + c.passive_name, 14, c.accent)
-	_left_block(f_sans, c.passive_text, rect.position.x + 24.0, rect.position.y + 291.0, 12, Color("#d8ccc3"), 17.5)
-	# Skill
-	_txt(f_sans, Vector2(rect.position.x + 24.0, rect.position.y + 337.0), "Q 技能  ·  " + c.skill_name, 14, Color("#f2c279"))
-	_left_block(f_sans, c.skill_line, rect.position.x + 24.0, rect.position.y + 357.0, 12, Color("#d8ccc3"), 17.0)
-	_txt(f_sans, Vector2(rect.position.x + 24.0, rect.position.y + 392.0), c.skill_detail, 10, _alpha(c.accent, 0.86))
-	# Footer: starting kit.
-	var foot_y = rect.position.y + 415.0
-	draw_line(Vector2(rect.position.x + 24.0, foot_y - 16.0), Vector2(rect.end.x - 24.0, foot_y - 16.0), _alpha(c.color, 0.18), 1.0, true)
-	_txt(f_sans, Vector2(rect.position.x + 24.0, foot_y), "生命 %d    ·    %s    ·    初始：%s" % [int(c.hp), c.traits, D.WEAPONS[c.weapon].name], 11, Color("#aea0ad"))
-	if selected:
-		_fill_round(Rect2(rect.position.x + rect.size.x - 138.0, rect.position.y + 25.0, 62.0, 21.0), _alpha(c.accent, 0.14), 10, _alpha(c.accent, 0.6), 1)
-		_center(f_sans, "已选中", rect.position.x + rect.size.x - 107.0, rect.position.y + 40.0, 11, c.accent)
-
-
-# ---------- the three midnight performers (procedural cut-out art) ----------
+# ---------- cast art (drawn by the lobby, character select and fallback portraits) ----------
 func _draw_character(pos: Vector2, ang: float, ci: int, walk_t: float, flash: float = 0.0, scale: float = 1.0) -> void:
 	var c = D.CHARS[ci]
 	_draw_shadow(pos, 27.0 * scale, 0.32)
@@ -8446,1105 +10554,7 @@ func _art_feiling(wt: float) -> void:
 	draw_circle(Vector2(-4, -13), 1.4, Color("#ad3257"))
 
 
-# ---------- the playable stage ----------
-func _draw_world() -> void:
-	var f = D.FLOORS[night_i]
-	draw_rect(Rect2(0, 0, 1280, 720), f.bg)
-	_draw_arena(f)
-	_draw_zones()
-	_draw_telegraphs()
-	for e in enemies:
-		if not e.dead and e.hp > 0.0:
-			_draw_enemy(e)
-	if not player.is_empty() and player.alive:
-		var ci = player.char
-		var c = D.CHARS[ci]
-		if player.dash_t > 0.0 or player.iframe > 0.25:
-			draw_circle(player.pos, 27.0 + sin(anim_time * 18.0) * 2.0, _alpha(c.accent, 0.1))
-		_draw_character(player.pos, player.facing.angle(), ci, player.walk_t, player.flash, 1.18)
-		# The skill's aiming target helps place snare / trapdoor before casting.
-		if player.char == 1 and player.skill_cd <= 0.0:
-			_draw_cast_preview(c.accent, 86.0)
-		elif player.char == 2 and player.skill_cd <= 0.0:
-			_draw_cast_preview(D.GOLD, 86.0)
-	_draw_player_bullets()
-	_draw_enemy_bullets()
-	# effects that should sit above actors
-	for r in rings:
-		var k = 1.0 - clampf(r.life / r.max_life, 0.0, 1.0)
-		var radius = lerpf(r.r0, r.r1, 1.0 - pow(1.0 - k, 2.0))
-		var a = clampf(r.life / r.max_life, 0.0, 1.0)
-		draw_arc(r.pos, radius, 0.0, TAU, 40, _alpha(r.color, a * 0.9), maxf(1.0, r.width * (0.4 + a * 0.6)), true)
-	for s in slashes:
-		var a2 = clampf(s.life / s.max_life, 0.0, 1.0)
-		var a0 = s.ang - s.arc * 0.5
-		var a1 = s.ang + s.arc * 0.5
-		var wedge = [s.pos]
-		for j in range(13):
-			wedge.append(s.pos + Vector2.from_angle(lerpf(a0, a1, float(j) / 12.0)) * s.range)
-		_poly(wedge, _alpha(s.color, a2 * 0.14))
-		draw_arc(s.pos, s.range, a0, a1, 18, _alpha(s.color, a2 * 0.95), 3.0 + 3.0 * a2, true)
-		draw_arc(s.pos, s.range * 0.72, a0 + 0.08, a1 - 0.08, 14, _alpha(s.color, a2 * 0.35), 1.5, true)
-	for p in particles:
-		var pa = clampf(p.life / p.max_life, 0.0, 1.0)
-		draw_circle(p.pos, maxf(0.5, p.size * (0.4 + pa * 0.6)), _alpha(p.color, 0.9 * pa))
-	for fl in floaters:
-		var fa = clampf(fl.life / fl.max_life, 0.0, 1.0)
-		var fsize = int(fl.size)
-		var ff = f_display if fsize >= 18 else f_sans
-		var w = _tw(ff, fl.text, fsize)
-		var fp = Vector2(fl.pos.x - w * 0.5, fl.pos.y)
-		draw_string(ff, fp + Vector2(1.6, 2.0), fl.text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, Color(0.03, 0.02, 0.05, minf(0.8, fa * 1.3)))
-		draw_string(ff, fp, fl.text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, _alpha(fl.color, minf(1.0, fa * 1.6)))
-	if screen_flash > 0.0:
-		draw_rect(Rect2(0, 0, 1280, 720), _alpha(flash_color, minf(0.16, screen_flash * 0.06)))
-
-
-func _draw_arena(f: Dictionary) -> void:
-	# Ambient halo just outside the boards.
-	_fill_round(ARENA.grow(10.0), _alpha(f.accent, 0.035), 28)
-	_fill_round(ARENA, f.floor_a, 20, _alpha(f.accent, 0.6), 1)
-	var inner = ARENA.grow(-9.0)
-	for i in range(12):
-		var y = inner.position.y + float(i) * 48.0
-		if i % 2 == 0:
-			draw_rect(Rect2(inner.position.x, y, inner.size.x, 48.0), _alpha(f.floor_b, 0.34))
-		draw_line(Vector2(inner.position.x, y), Vector2(inner.end.x, y), _alpha(f.line, 0.23), 1.0, true)
-		if floor_i != 1:
-			for k in range(1, 7):
-				var sx = inner.position.x + fposmod(float(k) * 197.0 + float(i) * 131.0, inner.size.x)
-				draw_line(Vector2(sx, y), Vector2(sx, minf(y + 48.0, inner.end.y)), _alpha(f.shadow, 0.25), 1.0, true)
-	if floor_i == 0:
-		# Painted backstage rose on the boards.
-		draw_arc(Vector2(640, 390), 230.0, 0.0, TAU, 72, _alpha(f.accent, 0.055), 48.0, true)
-		draw_arc(Vector2(640, 390), 170.0, 0.0, TAU, 60, _alpha(f.accent2, 0.06), 2.5, true)
-		draw_arc(Vector2(640, 390), 286.0, 0.0, TAU, 84, _alpha(f.accent, 0.07), 1.5, true)
-		# Vanity bulbs across the back rail.
-		for i in range(10):
-			var bx = 118.0 + i * 116.0
-			var by = ARENA.position.y + 24.0
-			var pulse = 0.7 + 0.3 * sin(anim_time * 1.4 + i * 0.8)
-			draw_circle(Vector2(bx, by), 8.5, _alpha(f.accent2, 0.07 * pulse))
-			draw_circle(Vector2(bx, by), 3.3, _alpha(f.accent2, 0.6 * pulse))
-	elif floor_i == 1:
-		# Rings of an upside-down auditorium painted on the floor.
-		var centre = Vector2(640, 374)
-		for i in range(5):
-			var rx = 110.0 + i * 74.0
-			draw_polyline(_oval_pts(centre, rx, rx * 0.46, 0.0, 52), _alpha(f.accent, 0.18 - i * 0.022), 2.0 + (i % 2) * 1.0, true)
-		for k in range(22):
-			var a = TAU * float(k) / 22.0 + 0.08
-			var sp = centre + Vector2(cos(a) * 334.0, sin(a) * 334.0 * 0.46)
-			draw_line(sp + Vector2(0, -7), sp + Vector2(0, 7), _alpha(f.accent2, 0.32), 3.0, true)
-			draw_line(sp + Vector2(-7, 0), sp + Vector2(7, 0), _alpha(f.accent2, 0.32), 2.0, true)
-		draw_circle(centre, 52.0, _alpha(f.floor_b, 0.55))
-		draw_arc(centre, 52.0, 0.0, TAU, 32, _alpha(f.accent, 0.26), 2.0, true)
-	else:
-		# The clock stage: huge uncanny clock face with slowly turning hands.
-		var cc = Vector2(640, 374)
-		draw_circle(cc, 228.0, _alpha(f.floor_b, 0.26))
-		draw_arc(cc, 228.0, 0.0, TAU, 84, _alpha(f.accent, 0.32), 3.0, true)
-		draw_arc(cc, 208.0, 0.0, TAU, 80, _alpha(f.accent2, 0.16), 1.5, true)
-		draw_arc(cc, 118.0, 0.0, TAU, 60, _alpha(f.accent, 0.14), 1.2, true)
-		for k in range(60):
-			var a2 = -PI * 0.5 + TAU * float(k) / 60.0
-			var ro = 222.0
-			var ri = 208.0 if k % 5 == 0 else 214.0
-			draw_line(cc + Vector2.from_angle(a2) * ri, cc + Vector2.from_angle(a2) * ro, _alpha(f.accent, 0.28 if k % 5 == 0 else 0.14), 3.0 if k % 5 == 0 else 1.2, true)
-		draw_line(cc, cc + Vector2.from_angle(-PI * 0.5 + anim_time * 0.07) * 112.0, _alpha(f.accent2, 0.18), 5.0, true)
-		draw_line(cc, cc + Vector2.from_angle(-PI * 0.5 + anim_time * 0.42 + 0.7) * 173.0, _alpha(f.accent, 0.2), 3.0, true)
-		draw_circle(cc, 9.0, _alpha(f.accent2, 0.28))
-		# brass teeth in the corner shadows
-		for g in [Vector2(146, 596), Vector2(1134, 596)]:
-			draw_arc(g, 32.0, 0.0, TAU, 24, _alpha(f.accent2, 0.15), 7.0, true)
-			draw_arc(g, 16.0, 0.0, TAU, 16, _alpha(f.accent2, 0.13), 3.0, true)
-	# gold corner brackets
-	for corner in [Vector2(inner.position.x + 16.0, inner.position.y + 16.0), Vector2(inner.end.x - 16.0, inner.position.y + 16.0), Vector2(inner.position.x + 16.0, inner.end.y - 16.0), Vector2(inner.end.x - 16.0, inner.end.y - 16.0)]:
-		draw_circle(corner, 3.0, _alpha(f.accent2, 0.45))
-		draw_arc(corner, 9.0, 0.0, TAU, 14, _alpha(f.accent2, 0.27), 1.3, true)
-	# drifting dust in the light
-	for d in dust:
-		var yy = fposmod(float(d.y) + anim_time * float(d.sp) * 0.45, 720.0)
-		var xx = float(d.x) + sin(anim_time * 0.3 + float(d.ph)) * float(d.amp)
-		if ARENA.grow(-12.0).has_point(Vector2(xx, yy)):
-			var a3 = 0.08 + 0.1 * sin(anim_time * 0.8 + float(d.ph))
-			draw_circle(Vector2(xx, yy), float(d.r) * 0.8, _alpha(f.accent2, maxf(0.0, a3)))
-
-
-func _draw_cast_preview(color: Color, radius: float) -> void:
-	var target = _clamped_cursor(225.0 if player.char == 1 else 195.0, 60.0)
-	var pulse = 0.5 + 0.22 * sin(anim_time * 4.0)
-	draw_arc(target, radius, 0.0, TAU, 44, _alpha(color, 0.24 * pulse), 1.5, true)
-	draw_arc(target, radius * 0.55, anim_time, anim_time + PI * 1.2, 22, _alpha(color, 0.35 * pulse), 1.5, true)
-	draw_line(player.pos + Vector2(0.0, 0.0), target, _alpha(color, 0.09), 1.0, true)
-	draw_circle(target, 3.0, _alpha(color, 0.45))
-
-
-func _draw_zones() -> void:
-	for z in zones:
-		if z.kind == "thread":
-			var a = clampf(z.life / 0.35, 0.0, 1.0)
-			var cc = z.color
-			draw_circle(z.pos, z.radius, _alpha(cc, 0.055 * a))
-			draw_arc(z.pos, z.radius, 0.0, TAU, 48, _alpha(cc, 0.86 * a), 2.6, true)
-			draw_arc(z.pos, z.radius - 8.0, z.spin * 0.9, z.spin * 0.9 + PI * 1.25, 30, _alpha(D.CREAM, 0.55 * a), 1.5, true)
-			for k in range(12):
-				var ang = TAU * float(k) / 12.0 + z.spin * 0.22
-				var p1 = z.pos + Vector2.from_angle(ang) * 14.0
-				var p2 = z.pos + Vector2.from_angle(ang) * (z.radius - 5.0)
-				draw_line(p1, p2, _alpha(cc, 0.3 * a), 1.0, true)
-				var p3 = z.pos + Vector2.from_angle(ang + TAU / 12.0) * (z.radius * 0.52)
-				var p4 = z.pos + Vector2.from_angle(ang + TAU / 12.0 * 1.2) * (z.radius - 7.0)
-				draw_line(p3, p4, _alpha(D.CREAM, 0.2 * a), 1.0, true)
-			# little spinning bobbin at the centre
-			draw_circle(z.pos, 15.0, Color("#231a24"))
-			draw_arc(z.pos, 15.0, z.spin * 3.0, z.spin * 3.0 + PI * 1.4, 16, _alpha(cc, a), 2.4, true)
-			draw_circle(z.pos, 5.0, cc)
-			draw_line(z.pos + Vector2(0, -19), z.pos + Vector2(5, -31), _alpha(D.CREAM, 0.7 * a), 2.0, true)
-		elif z.kind == "silk":
-			var sl = clampf(z.life / 0.35, 0.0, 1.0)
-			draw_circle(z.pos, z.radius, _alpha(z.color, 0.08 * sl))
-			for k in range(5):
-				var rr: float = z.radius * (0.24 + 0.19 * float(k))
-				draw_arc(z.pos, rr, z.spin * 0.5, z.spin * 0.5 + TAU, 30, _alpha(z.color, 0.55 * sl), 1.4, true)
-			for k in range(8):
-				var aa: float = z.spin * 0.5 + TAU * float(k) / 8.0
-				draw_line(z.pos, z.pos + Vector2.from_angle(aa) * z.radius, _alpha(z.color, 0.42 * sl), 1.2, true)
-		elif z.kind == "jz_strike":
-			# The sky strike is a real additive 3D ribbon in diorama. No flat
-			# ground circles are drawn here anymore.
-			pass
-		elif z.kind == "petal_screen":
-			var pa: float = clampf((float(z.max_life) - float(z.life)) / 0.16, 0.0, 1.0) * clampf(float(z.life) / 0.3, 0.0, 1.0)
-			var pc: Color = z.color
-			for k in range(4):
-				draw_circle(z.pos, z.radius * (1.0 - 0.2 * float(k)), _alpha(pc, (0.035 + 0.012 * float(k)) * pa))
-			draw_arc(z.pos, z.radius, 0.0, TAU, 48, _alpha(pc.lightened(0.15), 0.86 * pa), 2.4, true)
-			draw_arc(z.pos, z.radius - 9.0, -z.spin * 0.45, -z.spin * 0.45 + PI * 1.45, 32, _alpha(D.CREAM, 0.52 * pa), 1.5, true)
-			for k in range(16):
-				var ea: float = TAU * float(k) / 16.0 + z.spin * 0.32
-				var er: float = z.radius * (0.52 + 0.36 * absf(sin(z.spin * 1.7 + float(k) * 1.37)))
-				var ep: Vector2 = z.pos + Vector2.from_angle(ea) * er
-				var eu := Vector2.from_angle(ea + 0.8 + z.spin * 0.55)
-				var ev := Vector2(-eu.y, eu.x)
-				draw_colored_polygon(PackedVector2Array([ep + eu * 6.0, ep + ev * 2.6, ep - eu * 6.0, ep - ev * 2.6]),
-					_alpha(pc.lightened(0.28 + 0.07 * float(k % 3)), 0.86 * pa))
-			for k in range(8):
-				var ra: float = -z.spin * 0.5 + TAU * float(k) / 8.0
-				var r0: Vector2 = z.pos + Vector2.from_angle(ra) * z.radius * 0.25
-				var r1: Vector2 = z.pos + Vector2.from_angle(ra + 0.32) * z.radius * 0.88
-				draw_line(r0, r1, _alpha(pc, 0.17 * pa), 1.1, true)
-		elif z.kind == "luck_payoff":
-			var pk: float = 1.0 - clampf(float(z.life) / maxf(float(z.max_life), 0.001), 0.0, 1.0)
-			var pl: float = clampf(float(z.life) / 0.12, 0.0, 1.0)
-			for k in range(3):
-				var pr: float = z.radius * (1.0 - 0.2 * float(k)) * (1.0 - pk * 0.66)
-				draw_arc(z.pos, pr, z.spin * (1.4 + 0.3 * float(k)), z.spin * (1.4 + 0.3 * float(k)) + TAU,
-					44, _alpha(D.GOLD.lightened(0.1), (0.82 - 0.14 * float(k)) * pl), 2.4, true)
-			for k in range(16):
-				var da: float = z.spin * 0.9 + TAU * float(k) / 16.0
-				var d0: Vector2 = z.pos + Vector2.from_angle(da) * z.radius * (0.98 - pk * 0.58)
-				var d1: Vector2 = z.pos + Vector2.from_angle(da) * z.radius * (0.8 - pk * 0.58)
-				draw_line(d0, d1, _alpha(D.CREAM, 0.85 * pl), 2.3, true)
-			draw_arc(z.pos, 18.0 * (1.0 - pk * 0.5), 0.0, TAU, 24, _alpha(D.CREAM, 0.92 * pl), 2.4, true)
-		else:
-			var rad = z.radius
-			if not z.triggered:
-				var k = 1.0 - clampf(z.life / z.max_life, 0.0, 1.0)
-				var glow = 0.55 + 0.35 * sin(anim_time * 22.0)
-				draw_circle(z.pos, rad, _alpha(Color("#f3c57d"), 0.07))
-				draw_circle(z.pos, rad * 0.78, _alpha(Color("#1a1319"), 0.72))
-				# diagonal hatch lines clipped by a circle
-				var br = rad * 0.78
-				for yy in range(-84, 85, 18):
-					var half = sqrt(maxf(0.0, br * br - float(yy * yy)))
-					draw_line(z.pos + Vector2(-half, float(yy)), z.pos + Vector2(half, float(yy)), _alpha(D.GOLD, 0.22), 2.0, true)
-				for kk in range(6):
-					var bx = -br + 22.0 + float(kk) * 24.0
-					var half2 = sqrt(maxf(0.0, br * br - bx * bx))
-					draw_line(z.pos + Vector2(bx, -half2), z.pos + Vector2(bx, half2), _alpha(D.GOLD, 0.22), 2.0, true)
-				draw_arc(z.pos, rad, 0.0, TAU, 48, _alpha(D.GOLD, 0.9 * glow), 2.2, true)
-				draw_arc(z.pos, maxf(8.0, rad * k), 0.0, TAU, 40, _alpha(D.CREAM, 0.8), 2.4, true)
-				_center(f_display, "!", z.pos.x, z.pos.y + 13.0, 34, _alpha(D.GOLD, 0.95))
-			else:
-				var a2 = clampf(z.life / 0.34, 0.0, 1.0)
-				draw_arc(z.pos, rad * (1.15 - a2 * 0.35), 0.0, TAU, 44, _alpha(D.GOLD, a2 * 0.7), 4.0, true)
-				for k in range(14):
-					var ang2 = TAU * float(k) / 14.0 + 0.2
-					draw_line(z.pos + Vector2.from_angle(ang2) * (18.0 + (1.0 - a2) * 25.0), z.pos + Vector2.from_angle(ang2) * (62.0 + (1.0 - a2) * 70.0), _alpha(D.GOLD, a2 * 0.55), 3.5, true)
-
-
-func _draw_telegraphs() -> void:
-	for e in enemies:
-		if e.dead or e.hp <= 0.0 or e.spawn_t > 0.0:
-			continue
-		var f = D.FLOORS[night_i]
-		if e.is_boss and e.pattern == "lantern":
-			var top = Vector2(e.pos.x + sin(sim_time * 1.1) * 9.0, ARENA.position.y + 1.0)
-			draw_line(e.pos + Vector2(0, -e.radius), top, _alpha(f.accent2, 0.35), 2.0, true)
-			for k in range(1, 8):
-				var cp = e.pos + Vector2(0, -e.radius).lerp(top - e.pos, float(k) / 8.0)
-				draw_arc(cp, 3.5, 0.0, TAU, 10, _alpha(f.accent2, 0.26), 1.2, true)
-		if e.kind == "puppet" and e.ai == "windup":
-			var pulse = 0.18 + 0.28 * (1.0 - clampf(e.ai_t / 0.5, 0.0, 1.0))
-			draw_line(e.pos, e.pos + e.dir * 225.0, _alpha(D.ROSE, pulse), 3.0, true)
-			draw_arc(e.pos + e.dir * 225.0, 10.0, 0.0, TAU, 14, _alpha(D.ROSE, pulse), 2.0, true)
-		elif e.kind == "usher" and e.ai == "windup":
-			draw_line(e.pos, e.pos + e.dir * 520.0, _alpha(e.color, 0.18), 2.0, true)
-			draw_circle(e.pos, e.radius + 10.0, _alpha(e.color, 0.06))
-		elif e.is_boss and e.pattern in ["curtain", "referee"] and e.mode == 1:
-			var pulse2 = 0.23 + 0.26 * (1.0 - clampf(e.mode_t / 0.65, 0.0, 1.0))
-			draw_line(e.pos, e.pos + e.dir * 330.0, _alpha(D.ROSE, pulse2), 6.0, true)
-			draw_line(e.pos, e.pos + e.dir * 330.0, _alpha(D.CREAM, pulse2 * 0.7), 1.5, true)
-			draw_arc(e.pos + e.dir * 330.0, 20.0, 0.0, TAU, 22, _alpha(D.ROSE, pulse2), 2.5, true)
-
-
-func _draw_player_bullets() -> void:
-	for b in p_bullets:
-		var col = b.color
-		if b.vis == "wand_laser":
-			continue
-		elif b.vis == "paper":
-			draw_set_transform(b.pos, b.rot, Vector2.ONE)
-			_poly([Vector2(10, 0), Vector2(-8, -6), Vector2(-4, 0), Vector2(-8, 6)], _alpha(col, 0.96))
-			draw_line(Vector2(-4, 0), Vector2(10, 0), _alpha(Color("#6e4e44"), 0.55), 1.0, true)
-			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-		else:
-			draw_circle(b.pos, b.radius + 2.5, Color("#2a1c1c"))
-			draw_circle(b.pos, b.radius, col)
-			draw_circle(b.pos, b.radius * 0.45, Color("#fff1cc"))
-
-
-func _draw_enemy_bullets() -> void:
-	for b in e_bullets:
-		var col = b.color
-		var r = b.radius
-		draw_circle(b.pos, r + 5.0, _alpha(col, 0.12))
-		if b.shape == "moon":
-			draw_set_transform(b.pos, b.rot, Vector2.ONE)
-			draw_circle(Vector2.ZERO, r + 1.2, Color("#1d1427"))
-			draw_arc(Vector2.ZERO, r - 1.5, 0.55, TAU - 0.55, 14, col, r * 0.62, true)
-			draw_circle(Vector2(-r * 0.2, -r * 0.15), r * 0.26, Color("#fff1d1"))
-			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-		elif b.shape == "gear":
-			draw_set_transform(b.pos, b.rot, Vector2.ONE)
-			for k in range(6):
-				draw_circle(Vector2.from_angle(TAU * float(k) / 6.0) * (r + 1.0), r * 0.4, Color("#191820"))
-				draw_circle(Vector2.from_angle(TAU * float(k) / 6.0) * (r + 1.0), r * 0.27, col)
-			draw_circle(Vector2.ZERO, r + 1.3, Color("#191820"))
-			draw_circle(Vector2.ZERO, r, col)
-			draw_circle(Vector2.ZERO, r * 0.36, Color("#1b1b25"))
-			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-		else:
-			draw_circle(b.pos, r + 1.7, Color("#21141e"))
-			draw_circle(b.pos, r, Color("#f5dfb8"))
-			draw_circle(b.pos, r * 0.68, _alpha(col, 0.95))
-			draw_circle(b.pos, r * 0.28, Color("#fff4dc"))
-
-
-# ---------- the performers in the dark ----------
-func _draw_enemy(e: Dictionary) -> void:
-	var f = D.FLOORS[night_i]
-	var t = sim_time
-	if e.is_boss:
-		match e.pattern:
-			"bell", "finale":
-				_draw_boss_bell(e, f, t)
-			"curtain":
-				_draw_boss_curtain(e, f, t)
-			"lantern":
-				_draw_boss_lantern(e, f, t)
-			"choir":
-				_draw_boss_choir(e, f, t)
-			"referee":
-				_draw_boss_referee(e, f, t)
-	else:
-		match e.kind:
-			"heckler":
-				_draw_heckler(e, t)
-			"puppet":
-				_draw_puppet(e, t)
-			"usher":
-				_draw_usher(e, t)
-	if e.flash > 0.0:
-		draw_circle(e.pos, e.radius + 1.0, Color(1.0, 0.94, 0.86, minf(0.62, e.flash * 5.0)))
-	# stitched threads: one for every cut before the burst
-	for k in range(int(e.stitch)):
-		var bx = e.pos.x + e.radius * 0.5 + float(k) * 6.0
-		var by = e.pos.y - e.radius - 12.0
-		draw_line(Vector2(bx - 3.0, by + 4.0), Vector2(bx + 3.0, by - 4.0), D.GOLD, 1.8, true)
-		draw_line(Vector2(bx - 4.0, by), Vector2(bx + 4.0, by), _alpha(D.CREAM, 0.7), 1.2, true)
-	if e.stun_t > 0.0:
-		for k in range(3):
-			var sa = t * 4.0 + float(k) * TAU / 3.0
-			var sp = Vector2(e.pos.x + cos(sa) * (e.radius + 10.0), e.pos.y - e.radius - 15.0 + sin(sa) * 4.0)
-			draw_circle(sp, 2.8, D.GOLD)
-			draw_line(sp + Vector2(-4.8, 0), sp + Vector2(4.8, 0), D.GOLD, 1.3, true)
-			draw_line(sp + Vector2(0, -4.8), sp + Vector2(0, 4.8), D.GOLD, 1.3, true)
-	if e.spawn_t > 0.0:
-		draw_arc(e.pos, e.radius + 8.0 + sin(t * 8.0) * 2.0, 0.0, TAU, 28, _alpha(f.accent2, 0.55), 2.0, true)
-	if e.kind == "mirrorservant" and not bool(e.get("is_clone", false)):
-		if float(e.get("exposed_t", 0.0)) > 0.0:
-			draw_arc(e.pos, e.radius + 8.0 + sin(t * 9.0) * 2.5, 0.0, TAU, 30, _alpha(D.GUILE_COLOR.lightened(0.18), 0.86), 2.4, true)
-		else:
-			draw_arc(e.pos, e.radius + 4.0, 0.0, TAU, 28, _alpha(D.GUILE_COLOR.lightened(0.22), 0.4), 1.6, true)
-
-
-func _draw_heckler(e: Dictionary, t: float) -> void:
-	var f = D.FLOORS[night_i]
-	var r = e.radius
-	var base = e.pos
-	var bodies = [Color("#e06e6b"), Color("#8c7bd8"), Color("#5fbfa9")]
-	var body = bodies[clampi(e.floor, 0, 2)]
-	var rim = body.darkened(0.45)
-	_draw_shadow(base, r * 1.04, 0.28)
-	var wob = sin(t * 5.4 + e.phase) * 1.5
-	var pc = base + Vector2(wob, 0.0)
-	# tiny scurrying feet
-	var step = sin(t * 10.0 + e.phase) * 2.0
-	draw_circle(pc + Vector2(-r * 0.62, r * 0.62 + step), 4.4, rim)
-	draw_circle(pc + Vector2(r * 0.62, r * 0.62 - step), 4.4, rim)
-	draw_circle(pc, r + 1.8, rim)
-	draw_circle(pc, r, body)
-	draw_arc(pc, r - 2.2, -2.75, -1.10, 12, _alpha(D.CREAM, 0.24), 2.0, true)
-	draw_arc(pc + Vector2(0.0, 3.5), r * 0.7, 0.42, 2.72, 12, _alpha(Color("#0f0b18"), 0.16), 2.2, true)
-	if e.floor == 0:
-		# a spray of red audience-crown feathers
-		_poly([pc + Vector2(-r * 0.4, -r * 0.9), pc + Vector2(-r * 0.46, -r * 1.36), pc + Vector2(-r * 0.1, -r * 1.08)], Color("#f0b46e"))
-		_poly([pc + Vector2(-r * 0.1, -r * 1.02), pc + Vector2(r * 0.08, -r * 1.52), pc + Vector2(r * 0.28, -r * 0.95)], Color("#e8c687"))
-		_poly([pc + Vector2(r * 0.22, -r * 0.95), pc + Vector2(r * 0.54, -r * 1.26), pc + Vector2(r * 0.45, -r * 0.85)], Color("#d88b59"))
-	elif e.floor == 1:
-		# upside-down top hats for the upside-down audience
-		_poly([pc + Vector2(-r * 0.34, r * 0.93), pc + Vector2(0.0, r * 1.5), pc + Vector2(r * 0.34, r * 0.93)], Color("#d8c5ff"))
-		draw_line(pc + Vector2(-r * 0.45, r * 0.93), pc + Vector2(r * 0.45, r * 0.93), Color("#f2d792"), 3.0, true)
-	else:
-		# ticking crown teeth
-		for k in range(5):
-			var ta = -PI * 0.5 + (float(k) - 2.0) * 0.44
-			var bp = pc + Vector2.from_angle(ta) * (r - 2.0)
-			draw_circle(bp, 4.0, Color("#17363a"))
-			draw_circle(bp, 2.6, Color("#f2c47e"))
-	# saucer eyes: everyone stares at the player
-	var look = e.dir.normalized() * 2.4
-	var ey = -r * 0.1
-	for side in [-1.0, 1.0]:
-		var ep = pc + Vector2(side * r * 0.34, ey) + look
-		draw_circle(ep, r * 0.29, Color("#f8ecda"))
-		draw_circle(ep + look * 0.62, r * 0.14, Color("#1b1321"))
-		draw_circle(ep + look * 0.62 + Vector2(-1.0, -1.0), r * 0.05, Color("#fff8ee"))
-	# laughing, or biting when they wind up
-	var open = 1.0 + (0.45 if e.floor >= 1 else 0.0)
-	_oval(pc + Vector2(0.0, r * 0.3) + look * 0.55, r * 0.27, r * 0.17 * open, Color("#20121c"))
-	draw_circle(pc + Vector2(0.0, r * 0.39) + look * 0.55, r * 0.095, D.ROSE)
-
-
-func _draw_puppet(e: Dictionary, t: float) -> void:
-	var f = D.FLOORS[night_i]
-	var r = e.radius
-	var pc = e.pos
-	var hop = sin(t * 2.4 + e.phase) * 1.6
-	_draw_shadow(pc, r * 1.0, 0.27)
-	# the marionette bar and its taut strings
-	var top = Vector2(pc.x + sin(t * 1.8 + e.phase) * 3.0, pc.y - r - 32.0)
-	draw_line(Vector2(pc.x - 7.0, pc.y - r * 0.52 + hop), top + Vector2(-15.0, 0.0), _alpha(D.CREAM, 0.34), 1.2, true)
-	draw_line(Vector2(pc.x + 7.0, pc.y - r * 0.52 + hop), top + Vector2(15.0, 0.0), _alpha(D.CREAM, 0.34), 1.2, true)
-	draw_line(top + Vector2(-20.0, 0.0), top + Vector2(20.0, 0.0), Color("#b98250"), 3.0, true)
-	draw_circle(top, 2.8, D.GOLD)
-	# legs
-	draw_line(Vector2(pc.x - 6.0, pc.y + r * 0.45 + hop), Vector2(pc.x - 9.0, pc.y + r * 0.96), Color("#4e2b26"), 3.2, true)
-	draw_line(Vector2(pc.x + 6.0, pc.y + r * 0.45 + hop), Vector2(pc.x + 9.0, pc.y + r * 0.96), Color("#4e2b26"), 3.2, true)
-	draw_circle(Vector2(pc.x - 9.0, pc.y + r * 0.98), 3.4, Color("#d6a066"))
-	draw_circle(Vector2(pc.x + 9.0, pc.y + r * 0.98), 3.4, Color("#d6a066"))
-	# little dangling mitten hands
-	draw_line(Vector2(pc.x - r * 0.46, pc.y + 1.0 + hop), Vector2(pc.x - r * 0.9, pc.y + 11.0 + hop + sin(t * 8.0) * 1.5), Color("#693d32"), 3.2, true)
-	draw_line(Vector2(pc.x + r * 0.46, pc.y + 1.0 + hop), Vector2(pc.x + r * 0.9, pc.y + 11.0 + hop - sin(t * 8.0) * 1.5), Color("#693d32"), 3.2, true)
-	draw_circle(Vector2(pc.x - r * 0.9, pc.y + 11.5 + hop), 3.4, Color("#f0d0a3"))
-	draw_circle(Vector2(pc.x + r * 0.9, pc.y + 11.5 + hop), 3.4, Color("#f0d0a3"))
-	# painted waistcoat torso
-	var by = pc.y + hop
-	_fill_round(Rect2(pc.x - r * 0.56, by - r * 0.6, r * 1.12, r * 1.26), Color("#3a1c22"), 6)
-	_fill_round(Rect2(pc.x - r * 0.52, by - r * 0.56, r * 1.04, r * 1.18), Color("#a2654b"), 5, _alpha(Color("#e5b779"), 0.8), 1)
-	draw_line(Vector2(pc.x, by - r * 0.5), Vector2(pc.x, by + r * 0.52), _alpha(Color("#4e2630"), 0.75), 1.4, true)
-	for k in range(3):
-		draw_circle(Vector2(pc.x, by - r * 0.24 + float(k) * r * 0.27), 1.8, D.GOLD)
-	# crown-shaped laughing mask
-	var hy = by - r * 0.83
-	draw_circle(Vector2(pc.x, hy), r * 0.64, Color("#2c1820"))
-	draw_circle(Vector2(pc.x, hy), r * 0.54, Color("#dca977"))
-	draw_arc(Vector2(pc.x, hy), r * 0.54, -2.75, -1.0, 12, _alpha(D.CREAM, 0.3), 2.0, true)
-	draw_line(Vector2(pc.x - r * 0.18, hy - r * 0.44), Vector2(pc.x - r * 0.05, hy - r * 0.1), Color("#7d4a32"), 1.5, true)
-	draw_line(Vector2(pc.x + r * 0.18, hy - r * 0.44), Vector2(pc.x + r * 0.08, hy - r * 0.26), Color("#7d4a32"), 1.5, true)
-	var eye_col = D.ROSE if e.ai == "windup" or e.ai == "dash" else Color("#24141c")
-	draw_circle(Vector2(pc.x - r * 0.2, hy - r * 0.02) + e.dir * 1.8, r * 0.11, eye_col)
-	draw_circle(Vector2(pc.x + r * 0.2, hy - r * 0.02) + e.dir * 1.8, r * 0.11, eye_col)
-	draw_arc(Vector2(pc.x, hy + r * 0.04), r * 0.22, 0.15, PI - 0.15, 12, Color("#412126"), 1.8, true)
-	draw_circle(Vector2(pc.x - r * 0.32, hy + r * 0.13), 2.5, _alpha(D.ROSE, 0.55))
-	draw_circle(Vector2(pc.x + r * 0.32, hy + r * 0.13), 2.5, _alpha(D.ROSE, 0.55))
-
-
-func _draw_usher(e: Dictionary, t: float) -> void:
-	var r = e.radius
-	var pc = e.pos + Vector2(sin(t * 2.6 + e.phase) * 1.8, cos(t * 2.2 + e.phase) * 1.5)
-	var glow = 0.5 + 0.5 * sin(t * 4.0 + e.phase)
-	_draw_shadow(e.pos, r * 1.05, 0.27)
-	draw_circle(pc, r * (1.72 + glow * 0.12), _alpha(e.color, 0.05 + 0.04 * glow))
-	# trailing lantern ribbons
-	for side in [-1.0, 1.0]:
-		_poly([
-			pc + Vector2(-r * 0.35, side * r * 0.36),
-			pc + Vector2(-r * 1.36, side * (r * 0.74 + glow * 2.0)),
-			pc + Vector2(-r * 0.86, side * r * 0.06),
-		], _alpha(e.color, 0.5 + glow * 0.32))
-	# tassel
-	draw_line(pc + Vector2(0.0, r * 0.95), pc + Vector2(sin(t * 2.0 + e.phase) * 4.0, r + 14.0), Color("#e5b76b"), 2.2, true)
-	draw_circle(pc + Vector2(sin(t * 2.0 + e.phase) * 4.0, r + 14.0), 2.7, Color("#d85c69"))
-	# little ring on top of the cage
-	draw_circle(pc + Vector2(0.0, -r - 4.0), 5.0, Color("#261728"))
-	draw_circle(pc + Vector2(0.0, -r - 4.0), 3.2, D.GOLD)
-	# little lamp cage
-	draw_circle(pc, r + 1.8, Color("#231426"))
-	draw_circle(pc, r, Color("#b67f4b"))
-	draw_circle(pc, r * 0.85, Color("#24162a"))
-	draw_circle(pc, r * 0.76, _alpha(e.color, 0.34))
-	for k in range(6):
-		var a = TAU * float(k) / 6.0 + 0.25
-		draw_line(pc + Vector2.from_angle(a) * r * 0.61, pc + Vector2.from_angle(a) * (r + 0.5), _alpha(D.GOLD, 0.76), 1.6, true)
-	draw_arc(pc, r * 0.86, 0.0, TAU, 24, _alpha(D.GOLD, 0.65), 1.6, true)
-	# a single hot eye in a glass shade
-	draw_circle(pc, r * 0.54, Color("#1c1223"))
-	draw_circle(pc, r * 0.48, Color("#f6e6c7"))
-	var look = pc + e.dir * r * 0.17
-	draw_circle(look, r * 0.25, e.color.darkened(0.24))
-	draw_circle(look + Vector2(-r * 0.07, -r * 0.07), r * 0.08, Color("#fff8e8"))
-	draw_arc(pc, r * 0.48, PI * 1.06, PI * 1.94, 14, Color("#2a1a2b"), 2.2, true)
-	if e.ai == "windup":
-		draw_arc(pc, r + 5.0 + sin(t * 22.0) * 1.6, 0.0, TAU, 26, _alpha(D.GOLD, 0.8), 2.0, true)
-
-
-func _draw_boss_bell(e: Dictionary, f: Dictionary, t: float) -> void:
-	var big = (e.pattern == "finale")
-	var r = e.radius
-	var pc = e.pos + Vector2(sin(t * 1.3 + e.phase) * 1.4, sin(t * 2.0) * 1.2)
-	var gold = f.accent2
-	var dark = Color("#21131e")
-	_draw_shadow(e.pos, r * 1.03, 0.32)
-	draw_circle(pc, r * (1.56 if big else 1.36), _alpha(gold, 0.055 + 0.025 * sin(t * 2.0 + e.phase)))
-	if big:
-		# the terrible crown of the last bell
-		for k in range(9):
-			var a = -PI + float(k) * PI / 8.0
-			var b1 = pc + Vector2.from_angle(a - 0.145) * r * 0.92
-			var b2 = pc + Vector2.from_angle(a + 0.145) * r * 0.92
-			var tip = pc + Vector2.from_angle(a) * r * (1.36 if k % 2 == 0 else 1.24)
-			_poly([b1, b2, tip], Color("#edb565").darkened(0.08 if k % 2 == 0 else 0.0))
-			draw_circle(tip, 2.7, D.CREAM)
-		# and the baton that finishes every performance
-		draw_line(pc + Vector2(r * 0.56, r * 0.42), pc + Vector2(r * 1.55, -r * 0.22), dark, 7.0, true)
-		draw_line(pc + Vector2(r * 0.56, r * 0.42), pc + Vector2(r * 1.55, -r * 0.22), Color("#f8e6c5"), 3.3, true)
-		draw_circle(pc + Vector2(r * 1.59, -r * 0.25), 4.2, D.CREAM)
-		draw_circle(pc + Vector2(r * 0.57, r * 0.42), r * 0.16, Color("#f0d5aa"))
-		draw_arc(pc + Vector2(r * 0.57, r * 0.42), r * 0.16, 0.3, PI + 0.3, 12, _alpha(dark, 0.55), 1.8, true)
-	var ring_col = [Color("#c88c49"), Color("#c39a66"), Color("#ba8643")][e.floor % 3]
-	draw_circle(pc, r + 2.6, dark)
-	draw_circle(pc, r, ring_col)
-	draw_circle(pc, r * 0.87, gold)
-	draw_circle(pc, r * 0.73, gold.lightened(0.16))
-	draw_arc(pc, r * 0.86, 0.0, TAU, 46, _alpha(Color("#613b23"), 0.5), 2.0, true)
-	for k in range(12):
-		var a2 = TAU * float(k) / 12.0 + t * 0.1
-		draw_circle(pc + Vector2.from_angle(a2) * r * 0.915, 2.1, _alpha(dark, 0.55))
-	draw_arc(pc, r * 0.78, 0.0, TAU, 40, _alpha(D.CREAM, 0.28), 1.4, true)
-	# the mouth of the bell is an enormous unblinking eye
-	draw_circle(pc, r * 0.56, Color("#1a101e"))
-	draw_circle(pc, r * 0.48, Color("#fff1cc"))
-	var look = pc + e.dir * r * 0.15
-	draw_circle(look, r * 0.25, Color("#231521"))
-	draw_circle(look - e.dir * r * 0.075, r * 0.075, D.CREAM)
-	draw_arc(pc, r * 0.48, PI * 1.05, PI * 1.95, 16, Color("#3d2525"), 2.0, true)
-	draw_arc(pc, r - 5.0, -2.86, -1.28, 14, _alpha(D.CREAM, 0.44), 2.4, true)
-	if big and e.phase_i >= 2:
-		var danger = 0.3 + 0.2 * sin(t * 5.0)
-		draw_arc(pc, r + 12.0 + sin(t * 4.0) * 3.0, 0.0, TAU, 44, _alpha(D.ROSE, danger), 2.2, true)
-		draw_circle(pc + Vector2(-r * 0.62, -r * 0.1), r * 0.1, _alpha(D.ROSE, 0.7))
-		draw_circle(pc + Vector2(r * 0.62, -r * 0.1), r * 0.1, _alpha(D.ROSE, 0.7))
-
-
-func _draw_boss_curtain(e: Dictionary, f: Dictionary, t: float) -> void:
-	var r = e.radius
-	var pc = e.pos + Vector2(sin(t * 1.4) * 1.2 + (sin(t * 39.0) * 1.8 if e.mode == 1 else 0.0), sin(t * 1.8) * 1.2)
-	var gold = f.accent2
-	var cloth_dark = Color("#240e1b")
-	var cloth = Color("#9e2f51")
-	_draw_shadow(e.pos, r * 1.04, 0.33)
-	# breathing, ruffled silhouette of the grand drape
-	var edge = []
-	var inner_pts = []
-	for k in range(40):
-		var a = TAU * float(k) / 40.0
-		var wob = sin(a * 7.0 - t * 1.5) * r * 0.06 + sin(a * 3.0 + t * 0.5) * r * 0.026
-		edge.append(pc + Vector2.from_angle(a) * (r + wob))
-		inner_pts.append(pc + Vector2.from_angle(a) * (r * 0.93 + wob * 0.86))
-	_poly(edge, cloth_dark)
-	_poly(inner_pts, cloth)
-	draw_arc(pc, r * 0.81, PI * 1.03, PI * 1.72, 20, _alpha(Color("#f39bb2"), 0.27), 4.0, true)
-	draw_arc(pc, r * 0.81, PI * 0.18, PI * 0.67, 16, _alpha(Color("#4c1127"), 0.35), 4.0, true)
-	# sweeping velvet folds
-	for k in range(-3, 4):
-		var pts = []
-		for j in range(12):
-			var fy = -r * 0.76 + float(j) / 11.0 * r * 1.52
-			var half = sqrt(maxf(0.0, 1.0 - pow(fy / (r * 0.94), 2.0)))
-			var xoff = float(k) * r * 0.235 * (0.35 + half * 0.65) + sin(fy * 0.07 + t * 1.2 + float(k) * 0.8) * 1.1
-			pts.append(pc + Vector2(xoff, fy))
-		_polyline(pts, _alpha(Color("#4c132a"), 0.62 if k % 2 == 0 else 0.37), 4.0, false)
-	# gold hem beads
-	for k in range(20):
-		var a2 = TAU * float(k) / 20.0 + 0.12
-		var wob2 = sin(a2 * 7.0 - t * 1.5) * r * 0.06
-		draw_circle(pc + Vector2.from_angle(a2) * (r * 0.86 + wob2), 2.1, _alpha(gold, 0.69))
-	# pulled side cords
-	for side in [-1.0, 1.0]:
-		draw_line(pc + Vector2(side * r * 1.02, -r * 0.25), pc + Vector2(side * r * 1.2, r * 0.14), _alpha(gold, 0.63), 2.0, true)
-		draw_circle(pc + Vector2(side * r * 1.2, r * 0.14), 3.2, gold)
-	# porcelain face in the folds
-	var face = pc + e.dir * r * 0.075 + Vector2(0.0, -r * 0.02)
-	draw_circle(face, r * 0.42, Color("#26111e"))
-	_oval(face, r * 0.37, r * 0.47, Color("#f2e0c3"))
-	draw_arc(face + Vector2(r * 0.02, r * 0.0), r * 0.30, 0.18, 2.82, 16, _alpha(Color("#b69a86"), 0.55), 1.5, true)
-	var el = face + Vector2(-r * 0.15, -r * 0.075)
-	var er = face + Vector2(r * 0.15, -r * 0.075)
-	draw_circle(el, r * 0.062, Color("#1b101b"))
-	draw_circle(er, r * 0.062, Color("#1b101b"))
-	draw_circle(el + Vector2(r * 0.018, -r * 0.016), r * 0.017, D.CREAM)
-	draw_circle(er + Vector2(r * 0.018, -r * 0.016), r * 0.017, D.CREAM)
-	draw_line(el + Vector2(-r * 0.075, -r * 0.005), el + Vector2(r * 0.055, -r * 0.055), Color("#35202a"), 2.0, true)
-	draw_line(er + Vector2(-r * 0.055, -r * 0.055), er + Vector2(r * 0.075, -r * 0.005), Color("#35202a"), 2.0, true)
-	draw_circle(face + Vector2(-r * 0.23, r * 0.13), r * 0.07, _alpha(D.ROSE, 0.36))
-	draw_circle(face + Vector2(r * 0.23, r * 0.13), r * 0.07, _alpha(D.ROSE, 0.36))
-	_poly([face + Vector2(0.0, r * 0.105), face + Vector2(r * 0.085, r * 0.215), face + Vector2(0.0, r * 0.32), face + Vector2(-r * 0.085, r * 0.215)], Color("#7c213a"))
-	draw_line(face + Vector2(-r * 0.02, -r * 0.36), face + Vector2(r * 0.03, -r * 0.24), _alpha(Color("#8c7365"), 0.8), 1.5, true)
-	draw_line(face + Vector2(r * 0.03, -r * 0.24), face + Vector2(-r * 0.015, -r * 0.19), _alpha(Color("#8c7365"), 0.8), 1.2, true)
-	if e.mode == 1 or e.mode == 2:
-		draw_circle(el, r * 0.085, _alpha(D.ROSE, 0.65))
-		draw_circle(er, r * 0.085, _alpha(D.ROSE, 0.65))
-		draw_circle(el, r * 0.036, D.CREAM)
-		draw_circle(er, r * 0.036, D.CREAM)
-	elif e.hp / e.max_hp < 0.45:
-		draw_arc(el, r * 0.12, 0.0, TAU, 14, _alpha(D.ROSE, 0.5), 1.5, true)
-		draw_arc(er, r * 0.12, 0.0, TAU, 14, _alpha(D.ROSE, 0.5), 1.5, true)
-
-
-func _draw_boss_lantern(e: Dictionary, f: Dictionary, t: float) -> void:
-	var r = e.radius
-	var pc = e.pos + Vector2(sin(t * 1.8 + 1.0) * 2.5, sin(t * 1.3) * 1.8)
-	var gold = f.accent2
-	var glow = 0.5 + 0.5 * sin(t * 3.1 + e.phase)
-	_draw_shadow(e.pos, r * 0.98, 0.32)
-	draw_circle(pc, r * (1.78 + 0.06 * glow), _alpha(gold, 0.035 + 0.035 * glow))
-	# upside-down bell-flower petals around the cage
-	for k in range(12):
-		var a = t * 0.16 + TAU * float(k) / 12.0
-		var rr = r * (1.34 if k % 2 == 0 else 1.19)
-		var tip = pc + Vector2.from_angle(a) * rr
-		var b1 = pc + Vector2.from_angle(a - 0.16) * r * 0.8
-		var b2 = pc + Vector2.from_angle(a + 0.16) * r * 0.8
-		_poly([b1, tip, b2], _alpha(Color("#845532") if k % 2 == 0 else Color("#d4a25a"), 0.96))
-		draw_circle(tip, 2.0, _alpha(D.CREAM, 0.58))
-	# tassel
-	draw_line(pc + Vector2(0.0, r * 0.87), pc + Vector2(sin(t * 2.2) * 4.0, r * 1.30), Color("#d7586a"), 5.0, true)
-	draw_circle(pc + Vector2(sin(t * 2.2) * 4.0, r * 1.30), 3.3, Color("#f2ca82"))
-	# hanging lamp
-	draw_circle(pc, r + 2.6, Color("#20111f"))
-	draw_circle(pc, r, Color("#b17a45"))
-	draw_circle(pc, r * 0.87, gold)
-	draw_circle(pc, r * 0.76, Color("#2a162a"))
-	for k in range(8):
-		var a2 = TAU * float(k) / 8.0 + t * 0.05
-		draw_line(pc + Vector2.from_angle(a2) * r * 0.5, pc + Vector2.from_angle(a2) * r * 0.75, _alpha(gold, 0.85), 2.2, true)
-		draw_circle(pc + Vector2.from_angle(a2 + 0.4) * r * 0.83, 1.9, _alpha(Color("#40242a"), 0.8))
-	draw_arc(pc, r * 0.75, 0.0, TAU, 44, _alpha(D.CREAM, 0.35), 1.5, true)
-	# a warm bulb-eye behind the ribs
-	draw_circle(pc, r * 0.5, Color("#180e1b"))
-	draw_circle(pc, r * 0.43, Color("#fff0c9"))
-	var look = pc + e.dir * r * 0.16
-	draw_circle(look, r * 0.225, Color("#2d1a25"))
-	draw_circle(look - e.dir * r * 0.07, r * 0.07, D.CREAM)
-	draw_arc(pc, r * 0.43, PI * 1.06, PI * 1.94, 14, Color("#362230"), 2.0, true)
-	draw_arc(pc, r * 0.43, PI * 0.12, PI * 0.88, 14, _alpha(Color("#9c7045"), 0.5), 2.0, true)
-	# tiny dangling little bells become little hands
-	for side in [-1.0, 1.0]:
-		var hp = pc + Vector2(side * r * 0.98, r * 0.15)
-		draw_line(hp + Vector2(0.0, -r * 0.18), hp, _alpha(gold, 0.6), 2.0, true)
-		draw_circle(hp, r * 0.15, Color("#2a1823"))
-		draw_circle(hp, r * 0.11, Color("#e2ae67"))
-		draw_circle(hp + Vector2(0.0, r * 0.16), r * 0.045, Color("#d55768"))
-	if e.ai == "windup":
-		draw_arc(pc, r + 10.0 + sin(t * 17.0) * 4.0, 0.0, TAU, 40, _alpha(gold, 0.5), 2.5, true)
-
-
-func _draw_boss_choir(e: Dictionary, f: Dictionary, t: float) -> void:
-	var r = e.radius
-	var pc = e.pos + Vector2(sin(t * 0.9) * 2.0, sin(t * 1.4) * 2.0)
-	var gold = f.accent2
-	_draw_shadow(e.pos, r * 1.03, 0.33)
-	draw_circle(pc, r * (1.43 + 0.035 * sin(t * 2.0)), _alpha(f.accent, 0.06))
-	# a wreath of mirrored theatre boxes
-	draw_circle(pc, r + 4.0, Color("#161328"))
-	draw_arc(pc, r + 1.0, 0.0, TAU, 74, _alpha(f.accent, 0.92), 4.0, true)
-	draw_arc(pc, r - 4.0, 0.0, TAU, 64, _alpha(gold, 0.45), 1.6, true)
-	draw_circle(pc, r - 6.0, Color("#261f44"))
-	for k in range(24):
-		var a = TAU * float(k) / 24.0 + t * 0.07
-		draw_line(pc + Vector2.from_angle(a) * r * 0.72, pc + Vector2.from_angle(a) * r * 0.95, _alpha(gold, 0.24), 1.5, true)
-	for k in range(10):
-		var a2 = -t * 0.3 + TAU * float(k) / 10.0
-		draw_circle(pc + Vector2.from_angle(a2) * r * 0.83, 1.9, _alpha(D.CREAM, 0.6))
-	# the three masks of the box choir
-	var specs = [
-		{"off": Vector2(-r * 0.28, -r * 0.06), "rx": r * 0.255, "ry": r * 0.35, "col": Color("#f0e1c4"), "tilt": -0.2, "mouth": 0.9},
-		{"off": Vector2(r * 0.26, -r * 0.2), "rx": r * 0.215, "ry": r * 0.30, "col": Color("#e8b3c6"), "tilt": 0.22, "mouth": 0.6},
-		{"off": Vector2(r * 0.16, r * 0.29), "rx": r * 0.24, "ry": r * 0.28, "col": Color("#a9dde0"), "tilt": 0.08, "mouth": 1.0},
-	]
-	for mi in range(specs.size()):
-		var m = specs[mi]
-		var mpc = pc + m.off
-		var tilt = float(m.tilt) + sin(t * 1.5 + float(mi) * 1.7) * 0.055
-		var rx = float(m.rx)
-		var ry = float(m.ry)
-		draw_colored_polygon(_oval_pts(mpc, rx + 2.4, ry + 2.4, tilt), Color("#171120"))
-		draw_colored_polygon(_oval_pts(mpc, rx, ry, tilt), m.col)
-		draw_arc(mpc + Vector2(rx * 0.12, ry * 0.06), rx * 0.64, 0.25, 2.85, 12, _alpha(Color("#756877"), 0.23), 1.4, true)
-		var ex = rx * 0.38
-		var ey = -ry * 0.11
-		var e1 = mpc + Vector2(-ex, ey).rotated(tilt)
-		var e2 = mpc + Vector2(ex, ey).rotated(tilt)
-		draw_circle(e1, rx * 0.19, Color("#211426"))
-		draw_circle(e2, rx * 0.19, Color("#211426"))
-		draw_circle(e1 + Vector2(1.2, -1.3), rx * 0.055, D.CREAM)
-		draw_circle(e2 + Vector2(1.2, -1.3), rx * 0.055, D.CREAM)
-		var sing = 0.82 + 0.32 * sin(t * (4.6 + mi * 0.7) + float(mi) * 1.9 + e.phase)
-		var mouth_center = mpc + Vector2(0.0, ry * 0.33).rotated(tilt)
-		draw_colored_polygon(_oval_pts(mouth_center, rx * 0.30, ry * 0.2 * sing * float(m.mouth), tilt), Color("#2a1124"))
-		draw_circle(mouth_center + Vector2(0.0, ry * 0.055), rx * 0.11, _alpha(Color("#c65970"), 0.8))
-		# painted cheek and forehead diamond
-		draw_circle(mpc + Vector2(-rx * 0.63, ry * 0.32).rotated(tilt), rx * 0.16, _alpha(D.ROSE, 0.3))
-		draw_circle(mpc + Vector2(rx * 0.63, ry * 0.32).rotated(tilt), rx * 0.16, _alpha(D.ROSE, 0.3))
-		_poly([
-			mpc + Vector2(0.0, -ry * 0.76).rotated(tilt),
-			mpc + Vector2(rx * 0.12, -ry * 0.6).rotated(tilt),
-			mpc + Vector2(0.0, -ry * 0.44).rotated(tilt),
-			mpc + Vector2(-rx * 0.12, -ry * 0.6).rotated(tilt),
-		], _alpha(gold, 0.8))
-	if e.spiral_left > 0.0:
-		draw_arc(pc, r * 1.26 + sin(t * 8.0) * 4.0, t * 1.2, t * 1.2 + PI * 1.5, 34, _alpha(f.accent, 0.5), 2.0, true)
-		draw_arc(pc, r * 1.36 + sin(t * 8.0) * 4.0, t * 1.2 + PI, t * 1.2 + PI * 2.5, 34, _alpha(gold, 0.35), 1.6, true)
-
-
-func _draw_boss_referee(e: Dictionary, f: Dictionary, t: float) -> void:
-	var r = e.radius
-	var pc = e.pos + Vector2(sin(t * 1.7) * 1.6, sin(t * 2.3) * 1.2)
-	var gold = f.accent2
-	_draw_shadow(e.pos, r * 1.04, 0.32)
-	draw_circle(pc, r * 1.4, _alpha(f.accent, 0.06 + 0.02 * sin(t * 2.5)))
-	# winder crown
-	draw_circle(pc + Vector2(0.0, -r - 3.0), 8.2, Color("#20141c"))
-	draw_circle(pc + Vector2(0.0, -r - 3.0), 5.6, gold)
-	draw_arc(pc + Vector2(0.0, -r - 3.0), 3.0, 0.0, TAU, 12, Color("#6a4529"), 1.6, true)
-	# round brass pocket watch
-	draw_circle(pc, r + 3.0, Color("#1a131b"))
-	draw_circle(pc, r, Color("#c69b5f"))
-	draw_circle(pc, r - 5.0, Color("#22333a"))
-	draw_circle(pc, r - 8.0, Color("#f1e1b8"))
-	draw_arc(pc, r - 2.0, -2.8, -1.2, 18, _alpha(D.CREAM, 0.45), 2.2, true)
-	# 60 minute marks, heavier every five
-	for k in range(60):
-		var a = -PI * 0.5 + TAU * float(k) / 60.0
-		var ro = r - 12.0
-		var ri = r - (23.0 if k % 5 == 0 else 17.0)
-		draw_line(pc + Vector2.from_angle(a) * ri, pc + Vector2.from_angle(a) * ro, Color("#3a2b32") if k % 5 == 0 else _alpha(Color("#6c5c55"), 0.62), 2.2 if k % 5 == 0 else 1.0, true)
-	for mark in [["12", Vector2(0.0, -r * 0.62)], ["3", Vector2(r * 0.62, 0.0)], ["6", Vector2(0.0, r * 0.62)], ["9", Vector2(-r * 0.62, 0.0)]]:
-		var mp = pc + mark[1]
-		_center(f_mono, mark[0], mp.x, mp.y + 5.0, 13, Color("#4d3a3a"))
-	# an hour hand that will not stop swinging; a minute hand that follows the player
-	var ha = -PI * 0.5 + sin(t * 0.7) * 1.0 + 1.0
-	draw_line(pc, pc + Vector2.from_angle(ha) * r * 0.42, Color("#3e2a31"), 4.5, true)
-	draw_line(pc, pc + Vector2.from_angle(ha) * r * 0.42, Color("#f2d9a6"), 1.6, true)
-	draw_line(pc, pc + Vector2.from_angle(t * 1.35) * r * 0.67, Color("#a93448"), 3.3, true)
-	draw_circle(pc, 6.2, Color("#a93448"))
-	draw_circle(pc, 2.3, D.GOLD)
-	# the hand holding the baton
-	draw_line(pc + Vector2(r * 0.52, r * 0.47), pc + Vector2(r * 1.27, r * 0.7), Color("#2b171e"), 6.0, true)
-	draw_line(pc + Vector2(r * 0.52, r * 0.47), pc + Vector2(r * 1.27, r * 0.7), D.CREAM, 3.0, true)
-	draw_circle(pc + Vector2(r * 0.52, r * 0.47), r * 0.155, Color("#23131a"))
-	draw_circle(pc + Vector2(r * 0.52, r * 0.47), r * 0.125, Color("#ecd1a2"))
-	draw_circle(pc + Vector2(-r * 0.95, r * 0.24), r * 0.135, Color("#e9cca3"))
-	draw_arc(pc + Vector2(-r * 0.95, r * 0.24), r * 0.135, 0.3, PI + 0.2, 12, _alpha(Color("#3a2130"), 0.55), 1.8, true)
-	if e.mode == 1:
-		draw_arc(pc, r + 9.0 + sin(t * 19.0) * 2.5, 0.0, TAU, 38, _alpha(D.ROSE, 0.55), 2.3, true)
-
-
-# ---------- the heads-up display ----------
-func _draw_hud() -> void:
-	var f = D.FLOORS[night_i]
-	var c = D.CHARS[player.char]
-	var w = D.WEAPONS[player.weapon]
-	var bar = Rect2(18.0, 10.0, 1244.0, 64.0)
-	# top strip: brand, act, room, vitals, weapon, three scrolls
-	_fill_round(Rect2(bar.position.x + 3.0, bar.position.y + 4.0, bar.size.x, bar.size.y), Color(0.01, 0.01, 0.025, 0.5), 16)
-	_fill_round(bar, Color(0.038, 0.036, 0.07, 0.94), 16, _alpha(D.GOLD, 0.22), 1)
-	_txt(f_display, Vector2(37.0, 45.0), "终场铃", 25, D.CREAM)
-	_txt(f_mono, Vector2(39.0, 61.0), "LAST ENCORE", 8, _alpha(D.MUTED, 0.9))
-	draw_line(Vector2(145.0, 22.0), Vector2(145.0, 62.0), _alpha(D.GOLD, 0.22), 1.0, true)
-	# three acts as tiny playbills
-	for i in range(3):
-		var ar = Rect2(158.0 + float(i) * 36.0, 20.0, 31.0, 21.0)
-		if i == floor_i:
-			_fill_round(ar, _alpha(f.accent, 0.92), 6)
-			_center(f_mono, ["I", "II", "III"][i], ar.position.x + ar.size.x * 0.5, ar.position.y + 15.5, 11, Color("#12101b"))
-		elif i < floor_i:
-			_fill_round(ar, _alpha(D.GOLD, 0.12), 6, _alpha(D.GOLD, 0.35), 1)
-			_center(f_mono, ["I", "II", "III"][i], ar.position.x + ar.size.x * 0.5, ar.position.y + 15.5, 11, D.GOLD)
-		else:
-			_fill_round(ar, _alpha(Color("#ffffff"), 0.025), 6, _alpha(D.MUTED, 0.2), 1)
-			_center(f_mono, ["I", "II", "III"][i], ar.position.x + ar.size.x * 0.5, ar.position.y + 15.5, 11, _alpha(D.MUTED, 0.55))
-	_txt(f_sans, Vector2(159.0, 57.0), "%s · %s" % [D.night_label(floor_i), f.title], 11, f.accent2)
-	draw_line(Vector2(302.0, 22.0), Vector2(302.0, 62.0), _alpha(D.GOLD, 0.22), 1.0, true)
-	# room title and five beats: the boss rooms glow gold
-	_txt(f_sans, Vector2(316.0, 30.0), "第 %d / 5 场   ·   %s" % [room_i + 1, f.rooms[room_i]], 13, D.CREAM)
-	for i in range(5):
-		var pr = Rect2(316.0 + float(i) * 35.0, 42.0, 30.0, 5.0)
-		var boss_room = (i == 2 or i == 4)
-		if i < room_i:
-			_fill_round(pr, _alpha(D.GOLD, 0.5), 2)
-		elif i == room_i:
-			_fill_round(pr, f.accent if not boss_room else f.accent2, 2)
-			draw_circle(Vector2(pr.position.x + 15.0, 38.0), 2.0, f.accent2 if boss_room else f.accent)
-		else:
-			_fill_round(pr, _alpha(Color("#ffffff"), 0.13), 2, _alpha(f.accent2 if boss_room else D.MUTED, 0.3), 1)
-	draw_line(Vector2(508.0, 22.0), Vector2(508.0, 62.0), _alpha(D.GOLD, 0.22), 1.0, true)
-	# health
-	var hpit = clampf(player.hp / maxf(player.max_hp, 1.0), 0.0, 1.0)
-	var hp_col = D.ROSE if hpit < 0.3 else Color("#e9b56e")
-	_txt(f_sans, Vector2(524.0, 28.0), "生命", 11, _alpha(D.CREAM, 0.65))
-	var hp_txt = "%d / %d" % [int(ceil(player.hp)), int(player.max_hp)]
-	_txt(f_mono, Vector2(700.0 - _tw(f_mono, hp_txt, 12), 28.0), hp_txt, 12, D.CREAM)
-	_fill_round(Rect2(524.0, 35.0, 176.0, 14.0), Color(0.01, 0.01, 0.025, 0.75), 5, _alpha(hp_col, 0.25), 1)
-	if hpit > 0.0:
-		_fill_round(Rect2(525.0, 36.0, 174.0 * hpit, 12.0), hp_col, 4)
-		draw_line(Vector2(528.0, 38.5), Vector2(528.0 + maxf(0.0, 168.0 * hpit), 38.5), _alpha(D.CREAM, 0.32), 1.4, true)
-	if c.skill_id == "trapdoor" and player.second_wind:
-		draw_circle(Vector2(715.0, 42.0), 3.2, D.GOLD)
-	# weapon tag
-	_fill_round(Rect2(724.0, 18.0, 176.0, 48.0), _alpha(c.color, 0.1), 10, _alpha(c.color, 0.26), 1)
-	_fill_round(Rect2(731.0, 24.0, 35.0, 36.0), _alpha(w.color, 0.16), 8, _alpha(w.color, 0.36), 1)
-	_center(f_display, WEAPON_GLYPH.get(player.weapon, "器"), 748.5, 51.0, 24, w.color)
-	_txt(f_sans, Vector2(774.0, 39.0), w.name, 14, D.CREAM)
-	_txt(f_sans, Vector2(774.0, 56.0), "左键  ·  " + w.tag, 10, _alpha(D.MUTED, 0.95))
-	draw_line(Vector2(910.0, 22.0), Vector2(910.0, 62.0), _alpha(D.GOLD, 0.22), 1.0, true)
-	# three scroll tallies, always visible
-	for k in range(3):
-		var key = D.SCROLL_ORDER[k]
-		var sc = D.SCROLLS[key]
-		var rx = 920.0 + float(k) * 111.0
-		var cr = Rect2(rx, 18.0, 105.0, 48.0)
-		_fill_round(cr, _alpha(sc.color, 0.085), 10, _alpha(sc.color, 0.28), 1)
-		draw_circle(Vector2(rx + 21.0, 42.0), 14.0, _alpha(sc.color, 0.17))
-		_center(f_display, sc.glyph, rx + 21.0, 48.5, 17, sc.color)
-		_txt(f_sans, Vector2(rx + 40.0, 35.0), sc.title, 11, _alpha(D.CREAM, 0.9))
-		_txt(f_mono, Vector2(rx + 41.0, 51.0), key.to_upper(), 8, _alpha(sc.color, 0.8))
-		var cnt = str(stats[key])
-		_txt(f_display, Vector2(rx + 105.0 - 10.0 - _tw(f_display, cnt, 23), 50.0), cnt, 23, D.CREAM)
-	# bottom strip: skill, dash, hints
-	var skill_ready = player.skill_cd <= 0.0
-	var skill_col = c.accent if skill_ready else D.MUTED
-	var sr = Rect2(22.0, 674.0, 214.0, 36.0)
-	_fill_round(sr, Color(0.03, 0.03, 0.06, 0.9), 10, _alpha(skill_col, 0.42 if skill_ready else 0.2), 1)
-	var kw = _keycap(28.0, 680.0, "Q", 11, skill_col)
-	_txt(f_sans, Vector2(28.0 + kw + 9.0, 698.0), "技能  ·  " + c.skill_name, 13, D.CREAM if skill_ready else _alpha(D.CREAM, 0.6))
-	var skill_txt = "就绪" if skill_ready else "%.1fs" % maxf(player.skill_cd, 0.0)
-	_txt(f_mono, Vector2(sr.end.x - 12.0 - _tw(f_mono, skill_txt, 11), 698.0), skill_txt, 11, skill_col)
-	draw_line(Vector2(30.0, 706.0), Vector2(228.0, 706.0), _alpha(skill_col, 0.15), 2.0, true)
-	if not skill_ready:
-		var ready_frac = 1.0 - clampf(player.skill_cd / maxf(player.skill_cd_max, 0.01), 0.0, 1.0)
-		draw_line(Vector2(30.0, 706.0), Vector2(30.0 + 198.0 * ready_frac, 706.0), _alpha(c.accent, 0.85), 2.0, true)
-	var dr = Rect2(244.0, 674.0, 154.0, 36.0)
-	var dash_ready = player.dash_cd <= 0.0
-	_fill_round(dr, Color(0.03, 0.03, 0.06, 0.9), 10, _alpha(D.GUILE_COLOR, 0.35 if dash_ready else 0.16), 1)
-	var dw = _keycap(250.0, 680.0, "Space", 9, D.GUILE_COLOR if dash_ready else D.MUTED)
-	_txt(f_sans, Vector2(250.0 + dw + 9.0, 698.0), "闪步", 13, D.CREAM if dash_ready else _alpha(D.CREAM, 0.6))
-	var dash_txt = "就绪" if dash_ready else "%.1fs" % maxf(player.dash_cd, 0.0)
-	_txt(f_mono, Vector2(dr.end.x - 10.0 - _tw(f_mono, dash_txt, 10), 698.0), dash_txt, 10, D.GUILE_COLOR if dash_ready else D.MUTED)
-	var hint = "WASD / 方向键 移动   ·   鼠标瞄准   ·   左键挥击   ·   Esc 暂停   ·   F11 全屏"
-	_txt(f_sans, Vector2(1258.0 - _tw(f_sans, hint, 11), 698.0), hint, 11, _alpha(D.MUTED, 0.86))
-	# boss health banner
-	var boss = {}
-	for e in enemies:
-		if e.is_boss and not e.dead and e.hp > 0.0:
-			boss = e
-			break
-	if not boss.is_empty():
-		var br = Rect2(380.0, 82.0, 520.0, 38.0)
-		_fill_round(br, Color(0.03, 0.025, 0.055, 0.91), 10, _alpha(D.GOLD, 0.27), 1)
-		_center(f_sans, "%s   ·   %s" % [boss.name, boss.title], 640.0, 97.0, 13, D.CREAM)
-		var ratio = clampf(boss.hp / maxf(boss.max_hp, 1.0), 0.0, 1.0)
-		_fill_round(Rect2(397.0, 103.0, 486.0, 10.0), Color(0.01, 0.01, 0.025, 0.85), 4, _alpha(f.accent2, 0.22), 1)
-		if ratio > 0.0:
-			_fill_round(Rect2(398.0, 104.0, 484.0 * ratio, 8.0), f.accent2 if ratio > 0.3 else D.ROSE, 3)
-			draw_line(Vector2(401.0, 105.8), Vector2(401.0 + maxf(0.0, 478.0 * ratio), 105.8), _alpha(D.CREAM, 0.37), 1.2, true)
-		for tick in range(1, 4):
-			draw_line(Vector2(398.0 + 121.0 * float(tick), 104.0), Vector2(398.0 + 121.0 * float(tick), 112.0), Color(0.04, 0.03, 0.06, 0.75), 1.0, true)
-	if state == STATE_PLAY and player.alive and hpit < 0.3:
-		var wa = 0.08 + 0.04 * sin(sim_time * 5.0)
-		draw_rect(Rect2(4, 4, 1272, 712), _alpha(D.ROSE, wa), false, 8.0)
-
-
-# ---------- modal screens ----------
-func _draw_button(rect: Rect2, label: String, bg: Color, fg: Color, hot: bool) -> void:
-	if hot:
-		_fill_round(rect.grow(5.0), _alpha(bg, 0.16), 27)
-	_fill_round(rect, bg.lightened(0.08) if hot else bg, int(rect.size.y * 0.5), _alpha(Color("#fff1cf"), 0.48), 1)
-	_center(f_sans, label, rect.position.x + rect.size.x * 0.5, rect.position.y + rect.size.y * 0.5 + 6.2, 17, fg)
-
-
-func _draw_stat_tiles(items: Array, y: float, tile_w: float, tile_h: float, accent: Color) -> void:
-	var gap = 12.0
-	var total = float(items.size()) * tile_w + float(items.size() - 1) * gap
-	var start = (1280.0 - total) * 0.5
-	for i in range(items.size()):
-		var rect = Rect2(start + float(i) * (tile_w + gap), y, tile_w, tile_h)
-		_fill_round(rect, Color(0.075, 0.07, 0.125, 0.86), 12, _alpha(accent, 0.22), 1)
-		_center(f_display, str(items[i][0]), rect.position.x + tile_w * 0.5, rect.position.y + 38.0, 29, D.CREAM)
-		_center(f_sans, str(items[i][1]), rect.position.x + tile_w * 0.5, rect.position.y + 57.0, 11, _alpha(D.MUTED, 0.95))
-
-
-func _draw_reward() -> void:
-	if reward.is_empty():
-		return
-	var f = D.FLOORS[night_i]
-	draw_rect(Rect2(0, 0, 1280, 720), Color(0.02, 0.018, 0.04, 0.87))
-	draw_circle(Vector2(640.0, 368.0), 450.0, _alpha(f.accent, 0.035))
-	draw_circle(Vector2(640.0, 368.0), 330.0, _alpha(f.accent2, 0.022))
-	_center(f_sans, reward.eyebrow, 640.0, 49.0, 12, f.accent2)
-	var ew = _tw(f_sans, reward.eyebrow, 12)
-	draw_line(Vector2(640.0 - ew * 0.5 - 140.0, 45.0), Vector2(640.0 - ew * 0.5 - 20.0, 45.0), _alpha(D.GOLD, 0.34), 1.0, true)
-	draw_line(Vector2(640.0 + ew * 0.5 + 20.0, 45.0), Vector2(640.0 + ew * 0.5 + 140.0, 45.0), _alpha(D.GOLD, 0.34), 1.0, true)
-	_center_shadow(f_display, reward.title, 640.0, 122.0, 44, D.CREAM)
-	_center(f_sans, reward.subtitle, 640.0, 153.0, 13, Color("#cbbdc6"))
-	var ocount = reward.options.size()
-	for i in range(ocount):
-		_draw_reward_card(i)
-	_center(f_sans, "点击一张卡片，或按 1 / 2 / 3 收下它", 640.0, 592.0, 15, Color("#eadfcd"))
-	_center(f_sans, "只能带走一样   ·   选完自动继续登台", 640.0, 616.0, 11, _alpha(D.MUTED, 0.9))
-	draw_line(Vector2(440.0, 648.0), Vector2(565.0, 648.0), _alpha(D.GOLD, 0.23), 1.0, true)
-	draw_line(Vector2(715.0, 648.0), Vector2(840.0, 648.0), _alpha(D.GOLD, 0.23), 1.0, true)
-	_center(f_mono, "CURTAIN  ·  CHOOSE ONE  ·  CURTAIN", 640.0, 652.0, 9, _alpha(D.MUTED, 0.6))
-
-
-func _draw_reward_card(i: int) -> void:
-	var options = reward.get("options", [])
-	if i < 0 or i >= options.size():
-		return
-	var opt = options[i]
-	var base = _reward_rect(i)
-	var hot = base.has_point(_mouse())
-	var rect = base.grow(3.0) if hot else base
-	var accent = D.GOLD
-	var glyph = "？"
-	var title = ""
-	var tag = ""
-	var desc = ""
-	var stat_line = ""
-	var kind_line = ""
-	match opt.kind:
-		"weapon":
-			var w = D.WEAPONS[opt.id]
-			accent = w.color
-			glyph = WEAPON_GLYPH.get(opt.id, "器")
-			title = w.name
-			tag = "新武器  ·  " + w.tag
-			desc = w.desc
-			stat_line = "伤害 %.1f  ·  间隔 %.2fs  ·  击退 %d" % [w.damage, w.cooldown, int(w.knock)]
-			kind_line = "WEAPON"
-		"scroll":
-			var sc = D.SCROLLS[opt.stat]
-			accent = sc.color
-			glyph = sc.glyph
-			title = sc.title
-			tag = sc.name + "  ·  " + sc.tag
-			desc = sc.desc
-			stat_line = "当前 %d 张  ·  收下后 %d 张" % [int(stats[opt.stat]), int(stats[opt.stat]) + 1]
-			kind_line = "SCROLL"
-		_:
-			accent = D.POISE_COLOR
-			glyph = opt.glyph
-			title = opt.title
-			tag = opt.tag
-			desc = opt.desc
-			stat_line = opt.stats
-			kind_line = "SUPPLY"
-	var x = rect.position.x
-	var y = rect.position.y
-	var ww = rect.size.x
-	var cx = x + ww * 0.5
-	_fill_round(Rect2(x + 4.0, y + 9.0, ww, rect.size.y), Color(0.01, 0.01, 0.03, 0.45), 20)
-	_fill_round(rect, Color("#262133") if hot else Color("#1d1929"), 20, _alpha(accent, 0.92 if hot else 0.36), 2 if hot else 1)
-	_fill_round(Rect2(x + 23.0, y + 1.0, 70.0 if hot else 42.0, 3.0), _alpha(accent, 0.96), 2)
-	_txt(f_mono, Vector2(x + 22.0, y + 30.0), "%02d" % (i + 1), 12, _alpha(accent, 0.85))
-	_txt(f_mono, Vector2(x + ww - 22.0 - _tw(f_mono, kind_line, 9), y + 30.0), kind_line, 9, _alpha(D.MUTED, 0.75))
-	var cc = Vector2(cx, y + 85.0)
-	draw_circle(cc, 50.0, _alpha(accent, 0.045))
-	draw_circle(cc, 41.0, _alpha(accent, 0.09))
-	draw_arc(cc, 44.0, 0.0, TAU, 42, _alpha(accent, 0.48), 1.5, true)
-	for k in range(4):
-		var aa = float(k) * PI * 0.5 + 0.35
-		draw_arc(cc, 52.0, aa, aa + 0.5, 7, _alpha(accent, 0.35), 2.2, true)
-	_center(f_display, glyph, cx, cc.y + 17.0, 46, accent)
-	_center_shadow(f_display, title, cx, y + 156.0, 28, D.CREAM)
-	_center(f_sans, tag, cx, y + 177.0, 12, _alpha(accent, 0.95))
-	draw_line(Vector2(x + 24.0, y + 188.0), Vector2(x + ww - 24.0, y + 188.0), _alpha(accent, 0.25), 1.0, true)
-	_center_block(f_sans, desc, cx, y + 213.0, 13, Color("#e9ddcd"), 20.5)
-	var pill = Rect2(x + 20.0, y + 264.0, ww - 40.0, 29.0)
-	_fill_round(pill, _alpha(accent, 0.095), 8, _alpha(accent, 0.28), 1)
-	_center(f_sans, stat_line, cx, pill.position.y + 19.5, 12, _alpha(D.CREAM, 0.93))
-	if hot:
-		_center(f_mono, "CLICK TO TAKE", cx, y + 310.0, 9, accent)
-
-
-func _draw_curtain() -> void:
-	var f = D.FLOORS[night_i]
-	var nextf = D.FLOORS[_night_index_at(mini(floor_i + 1, D.RUN_ACTS - 1))]
-	draw_rect(Rect2(0, 0, 1280, 720), Color(0.02, 0.02, 0.04, 0.91))
-	draw_circle(Vector2(640.0, 350.0), 440.0, _alpha(nextf.accent, 0.045))
-	_center(f_sans, "NIGHT CLEARED   ·   %s  落幕" % D.night_label(floor_i), 640.0, 72.0, 12, f.accent2)
-	_center_shadow(f_display, "大幕暂落", 640.0, 154.0, 62, D.CREAM)
-	_center(f_sans, "你把“%s”送回了幕布后面。" % D.BOSSES[night_i].big.name, 640.0, 187.0, 14, _alpha(D.CREAM, 0.8))
-	# next-night playbill
-	var pr = Rect2(360.0, 224.0, 560.0, 268.0)
-	_fill_round(Rect2(pr.position.x + 4.0, pr.position.y + 7.0, pr.size.x, pr.size.y), Color(0.01, 0.01, 0.02, 0.45), 22)
-	_fill_round(pr, Color("#161528"), 22, _alpha(nextf.accent, 0.5), 1)
-	_fill_round(Rect2(390.0, pr.position.y + 1.0, 100.0, 3.0), nextf.accent, 2)
-	_center(f_mono, "NEXT NIGHT", 640.0, 260.0, 10, _alpha(nextf.accent2, 0.9))
-	_center_shadow(f_display, "%s  ·  %s" % [D.night_label(floor_i + 1), nextf.title], 640.0, 313.0, 35, D.CREAM)
-	_center(f_sans, nextf.tagline, 640.0, 343.0, 14, _alpha(nextf.accent, 0.92))
-	draw_line(Vector2(392.0, 363.0), Vector2(888.0, 363.0), _alpha(nextf.accent, 0.24), 1.0, true)
-	var info = "击倒 %d     ·     用时 %s     ·     卷轴 %d     ·     受伤 %d 次" % [int(run_stats.kills), _fmt_time(run_stats.time), int(run_stats.scrolls), int(run_stats.hits_taken)]
-	_center(f_sans, info, 640.0, 397.0, 13, Color("#e8dcca"))
-	# build carries over
-	var sel = D.CHARS[player.char]
-	var ww = D.WEAPONS[player.weapon]
-	_center(f_sans, "%s · %s        %s  /  %s       生命 %d / %d" % [sel.name, sel.role, WEAPON_GLYPH.get(player.weapon, "器"), ww.name, int(ceil(player.hp)), int(player.max_hp)], 640.0, 431.0, 13, _alpha(D.CREAM, 0.88))
-	for k in range(3):
-		var key = D.SCROLL_ORDER[k]
-		var sc = D.SCROLLS[key]
-		var sx = 512.0 + float(k) * 86.0
-		draw_circle(Vector2(sx, 464.0), 14.0, _alpha(sc.color, 0.16))
-		_center(f_display, sc.glyph, sx, 470.0, 16, sc.color)
-		_txt(f_sans, Vector2(sx + 22.0, 470.0), "%s ×%d" % [sc.title, int(stats[key])], 13, D.CREAM)
-	# the button
-	var hot = CURTAIN_BUTTON_RECT.has_point(_mouse())
-	if hot:
-		_fill_round(CURTAIN_BUTTON_RECT.grow(5.0), _alpha(nextf.accent, 0.15), 27)
-	_fill_round(CURTAIN_BUTTON_RECT, nextf.accent.lightened(0.08) if hot else nextf.accent, 26, _alpha(D.CREAM, 0.48), 1)
-	_center(f_sans, "揭开下一夜   ·   ENTER", 640.0, 591.0, 17, Color("#11111c"))
-	_center(f_sans, "生命、武器与卷轴都会带到下一夜。  点击按钮或按 Enter / 空格继续。", 640.0, 638.0, 12, _alpha(D.MUTED, 0.9))
-
-
-func _draw_pause() -> void:
-	draw_rect(Rect2(0, 0, 1280, 720), Color(0.025, 0.025, 0.05, 0.72))
-	var p = Rect2(428.0, 232.0, 424.0, 292.0)
-	_fill_round(Rect2(p.position.x + 4.0, p.position.y + 8.0, p.size.x, p.size.y), Color(0, 0, 0, 0.38), 22)
-	_fill_round(p, Color("#1b172a"), 22, _alpha(D.GOLD, 0.45), 1)
-	_center(f_mono, "PAUSED  ·  幕间休息", 640.0, 273.0, 10, _alpha(D.GOLD, 0.86))
-	_center_shadow(f_display, "先歇一口气", 640.0, 320.0, 37, D.CREAM)
-	_center(f_sans, "鼓点停在半空，观众都在等你回来。", 640.0, 349.0, 12, _alpha(D.MUTED, 0.95))
-	var hot1 = PAUSE_RESUME_RECT.has_point(_mouse())
-	_draw_button(PAUSE_RESUME_RECT, "继续演出   ·   Esc", Color("#edc47b"), Color("#1b111a"), hot1)
-	var hot2 = PAUSE_QUIT_RECT.has_point(_mouse())
-	_fill_round(PAUSE_QUIT_RECT, Color(0.08, 0.07, 0.12, 0.85) if not hot2 else Color(0.15, 0.12, 0.19, 0.95), 20, _alpha(D.ROSE, 0.5 if hot2 else 0.25), 1)
-	_center(f_sans, "回主菜单   ·   M", 640.0, 483.0, 14, D.CREAM if hot2 else _alpha(D.CREAM, 0.7))
-	_center(f_sans, "点击“继续演出 / 回主菜单”也可以", 640.0, 563.0, 11, _alpha(D.MUTED, 0.75))
-
-
-func _draw_dead() -> void:
-	var f = D.FLOORS[night_i]
-	var c = D.CHARS[player.char]
-	draw_rect(Rect2(0, 0, 1280, 720), Color(0.03, 0.016, 0.035, 0.88))
-	draw_circle(Vector2(640.0, 270.0), 410.0, _alpha(D.ROSE, 0.04))
-	_center(f_mono, "CURTAIN CALL   ·   灯灭了", 640.0, 76.0, 11, _alpha(D.ROSE, 0.92))
-	_center_shadow(f_display, "这一场，没演完。", 640.0, 150.0, 56, D.CREAM)
-	_center(f_sans, "%s · %s   倒在了    %s · %s · %s" % [c.name, c.role, D.night_label(floor_i), f.title, f.rooms[room_i]], 640.0, 185.0, 14, _alpha(D.CREAM, 0.82))
-	_center(f_sans, "%s   第 %d / 5 场" % [D.night_label(floor_i), room_i + 1], 640.0, 210.0, 12, _alpha(D.MUTED, 0.9))
-	_draw_stat_tiles([
-		[str(int(run_stats.kills)), "击倒"],
-		[str(int(run_stats.rooms_cleared)), "通过场次"],
-		[_fmt_time(run_stats.time), "演出时间"],
-		[str(int(run_stats.scrolls)), "收下卷轴"],
-	], 250.0, 172.0, 70.0, D.ROSE)
-	# build recap
-	var ww = D.WEAPONS[player.weapon]
-	var panel = Rect2(318.0, 346.0, 644.0, 146.0)
-	_fill_round(panel, Color(0.08, 0.07, 0.125, 0.86), 18, _alpha(D.GOLD, 0.2), 1)
-	_center(f_mono, "THIS NIGHT'S BILL", 640.0, 374.0, 9, _alpha(D.GOLD, 0.8))
-	_center_shadow(f_display, "%s   带着    %s" % [c.name, ww.name], 640.0, 412.0, 28, D.CREAM)
-	for k in range(3):
-		var key = D.SCROLL_ORDER[k]
-		var sc = D.SCROLLS[key]
-		var sx = 466.0 + float(k) * 150.0
-		_fill_round(Rect2(sx, 432.0, 128.0, 40.0), _alpha(sc.color, 0.1), 9, _alpha(sc.color, 0.34), 1)
-		_center(f_display, sc.glyph, sx + 22.0, 459.5, 18, sc.color)
-		_txt(f_sans, Vector2(sx + 40.0, 447.0), sc.title, 11, _alpha(D.CREAM, 0.86))
-		_txt(f_display, Vector2(sx + 40.0, 465.0), "×%d" % int(stats[key]), 18, D.CREAM)
-	_center(f_sans, "差一点就谢幕了。换一种卷轴，或者换一个人再来。", 640.0, 520.0, 13, _alpha(D.CREAM, 0.78))
-	var hot = DEAD_BUTTON_RECT.has_point(_mouse())
-	_draw_button(DEAD_BUTTON_RECT, "再演一场   ·   ENTER", Color("#efc377"), Color("#1b111a"), hot)
-	_center(f_sans, "按 Enter / 空格重演  ·  按 Esc 回到角色选择", 640.0, 645.0, 12, _alpha(D.MUTED, 0.9))
-
-
-func _draw_victory() -> void:
-	draw_rect(Rect2(0, 0, 1280, 720), Color(0.025, 0.03, 0.045, 0.9))
-	# curtain-call footlights
-	for k in range(18):
-		var lx = 96.0 + float(k) * 64.0
-		var ray = 0.07 + 0.04 * sin(anim_time * 1.4 + float(k) * 0.7)
-		draw_circle(Vector2(lx, 36.0), 70.0, _alpha(D.GOLD, ray * 0.2))
-		draw_circle(Vector2(lx, 36.0), 3.2, _alpha(D.GOLD, 0.75))
-	draw_circle(Vector2(640.0, 330.0), 450.0, _alpha(D.GOLD, 0.045))
-	var c = D.CHARS[player.char]
-	var ww = D.WEAPONS[player.weapon]
-	_center(f_mono, "STANDING OVATION   ·   三幕已谢", 640.0, 62.0, 11, D.GOLD)
-	_center_shadow(f_display, "灯还亮着", 640.0, 137.0, 64, D.GOLD)
-	_center(f_display, "你把自己演回来了", 640.0, 180.0, 23, D.CREAM)
-	draw_line(Vector2(430.0, 199.0), Vector2(850.0, 199.0), _alpha(D.GOLD, 0.34), 1.0, true)
-	var route_bits := PackedStringArray()
-	for n in run_nights:
-		route_bits.append(String(D.FLOORS[int(n)].title))
-	_center(f_sans, "%s   ·   三夜谢幕" % "  →  ".join(route_bits), 640.0, 223.0, 13, _alpha(D.CREAM, 0.8))
-	_draw_stat_tiles([
-		[str(int(run_stats.kills)), "击倒"],
-		[_fmt_time(run_stats.time), "演出时间"],
-		[str(int(run_stats.scrolls)), "三色卷轴"],
-		["%d" % int(run_stats.hits_taken), "受伤次数"],
-	], 250.0, 172.0, 70.0, D.GOLD)
-	# cast & build
-	var pr = Rect2(326.0, 345.0, 628.0, 164.0)
-	_fill_round(pr, Color(0.085, 0.08, 0.13, 0.9), 20, _alpha(D.GOLD, 0.3), 1)
-	_txt(f_mono, Vector2(352.0, 376.0), "TONIGHT'S LEAD", 9, _alpha(D.GOLD, 0.8))
-	_txt(f_mono, Vector2(928.0 - _tw(f_mono, "FINAL BILL", 9), 376.0), "FINAL BILL", 9, _alpha(D.GOLD, 0.8))
-	_center_shadow(f_display, "%s  ·  %s" % [c.name, c.role], 640.0, 415.0, 30, D.CREAM)
-	_center(f_sans, "搭档  " + ww.name + "   ·   叠满了这一夜的每一张批注", 640.0, 441.0, 12, _alpha(D.CREAM, 0.8))
-	for k in range(3):
-		var key = D.SCROLL_ORDER[k]
-		var sc = D.SCROLLS[key]
-		var sx = 470.0 + float(k) * 142.0
-		_fill_round(Rect2(sx, 455.0, 118.0, 36.0), _alpha(sc.color, 0.11), 8, _alpha(sc.color, 0.34), 1)
-		_center(f_display, sc.glyph, sx + 21.0, 480.5, 17, sc.color)
-		_txt(f_sans, Vector2(sx + 40.0, 478.0), "%s ×%d" % [sc.title, int(stats[key])], 13, D.CREAM)
-	_center(f_display, "「谢幕不是结束，是下一次登台的暗号。」", 640.0, 540.0, 17, _alpha(D.GOLD, 0.9))
-	var hot = VICTORY_BUTTON_RECT.has_point(_mouse())
-	_draw_button(VICTORY_BUTTON_RECT, "谢幕  ·  回到后台   ·   ENTER", Color("#efc67d"), Color("#1b111a"), hot)
-	_center(f_sans, "点击按钮，或按 Enter / 空格 / Esc 回到主菜单", 640.0, 674.0, 12, _alpha(D.MUTED, 0.9))
-
-
+# ---------- in-battle overlays drawn over the 3D stage ----------
 func _draw_hit_chain() -> void:
 	if hit_chain < 3:
 		return
@@ -9616,6 +10626,60 @@ func _ai_themed_actor(e: Dictionary, dt: float, sp: float) -> void:
 			_th_bellflower_watcher(e, dir, d, sp, dt)
 		"wisteria_maid":
 			_th_wisteria_maid(e, dir, d, sp, dt)
+		"slag_runner", "rivet_sentry", "crucible_crab", "bellows_warden", "anvil_duelist":
+			_th_forge_actor(e, dir, d, sp, dt)
+		_:
+			e.ai = "chase"
+			e.attack_t = 0.8
+
+
+# The foundry cast shares a wind-up state, with a different attack and spacing
+# for each role. Ground marks stay at their original positions during wind-up.
+func _th_forge_actor(e: Dictionary, dir: Vector2, d: float, sp: float, dt: float) -> void:
+	var species: String = String(e.species)
+	match String(e.ai):
+		"chase":
+			var spacing: float = {"slag_runner": 112.0, "rivet_sentry": 290.0, "crucible_crab": 245.0, "bellows_warden": 215.0, "anvil_duelist": 150.0}[species]
+			_themed_approach(e, dir, d, sp, dt, spacing)
+			e.attack_t = maxf(0.0, float(e.attack_t) - dt)
+			if float(e.attack_t) > 0.0 or d > 475.0:
+				return
+			e.ai = "forge_wind"
+			e.ai_t = 0.72
+			e.forge_ang = dir.angle()
+			match species:
+				"slag_runner":
+					e.ai_t = 0.50
+					_enemy_fx_add("sector", e.pos, 0.50, 0.22, 0.18, float(e.bullet_dmg), e.color,
+						{"ang": dir.angle(), "half": 0.54, "r0": 24.0, "r1": 172.0, "follow_uid": int(e.uid)})
+				"rivet_sentry":
+					_enemy_fx_add("sector", e.pos, 0.72, 0.001, 0.12, 0.0, e.color,
+					{"ang": dir.angle(), "half": 0.23, "r0": 20.0, "r1": 150.0, "follow_uid": int(e.uid)})
+				"crucible_crab":
+					var target: Vector2 = Vector2(player.pos)
+					var side: Vector2 = Vector2(-dir.y, dir.x) * 73.0
+					for p in [target - side, target + side]:
+						_enemy_fx_add("circle", _arena_clamp(p, 28.0), 0.72, 0.18, 0.24, float(e.bullet_dmg), e.color,
+							{"radius": 42.0, "look": "forge"})
+				"bellows_warden":
+					_enemy_fx_add("cross", e.pos, 0.72, 0.24, 0.18, float(e.bullet_dmg), e.color,
+					{"ang": dir.angle() + PI * 0.5, "arms": 2, "length": 320.0, "halfwidth": 24.0, "follow_uid": int(e.uid)})
+				"anvil_duelist":
+					_enemy_fx_add("sector", e.pos, 0.72, 0.26, 0.18, float(e.bullet_dmg), e.color,
+					{"ang": dir.angle(), "half": 0.32, "r0": 28.0, "r1": 220.0, "sweep": 1.35, "follow_uid": int(e.uid)})
+			_play_sfx("warn", 0.88, -13.0)
+		"forge_wind":
+			e.ai_t -= dt
+			if e.ai_t <= 0.0:
+				if species == "rivet_sentry":
+					_fire_fan(e.pos, float(e.forge_ang), 3, 0.14, 250.0, e.bullet_dmg, e.color, 7.0, true)
+				e.ai = "forge_recover"
+				e.ai_t = 0.45
+		"forge_recover":
+			e.ai_t -= dt
+			if e.ai_t <= 0.0:
+				e.ai = "chase"
+				e.attack_t = 1.85
 		_:
 			e.ai = "chase"
 			e.attack_t = 0.8
@@ -9631,7 +10695,7 @@ func _th_heckler(e: Dictionary, dir: Vector2, d: float, sp: float, dt: float) ->
 				e.ai_t = 0.52
 				e.lock_ang = dir.angle()
 				_enemy_fx_add("sector", e.pos, 0.52, 0.12, 0.18, float(e.bullet_dmg), e.color,
-					{"ang": float(e.lock_ang), "half": 0.56, "r0": 28.0, "r1": 250.0})
+					{"ang": float(e.lock_ang), "half": 0.56, "r0": 28.0, "r1": 250.0, "follow_uid": int(e.uid)})
 				_play_sfx("warn", 0.95, -13.0)
 		"heck_wind1":
 			e.ai_t -= dt
@@ -9647,7 +10711,7 @@ func _th_heckler(e: Dictionary, dir: Vector2, d: float, sp: float, dt: float) ->
 				e.ai_t = 0.48
 				e.lock_ang = dir.angle()
 				_enemy_fx_add("sector", e.pos, 0.36, 0.12, 0.18, float(e.bullet_dmg), e.color,
-					{"ang": float(e.lock_ang), "half": 0.58, "r0": 28.0, "r1": 262.0})
+					{"ang": float(e.lock_ang), "half": 0.58, "r0": 28.0, "r1": 262.0, "follow_uid": int(e.uid)})
 				_play_sfx("warn", 1.04, -13.0)
 		"heck_wind2":
 			e.ai_t -= dt
@@ -9824,7 +10888,7 @@ func _th_coral_lantern(e: Dictionary, dir: Vector2, d: float, sp: float, dt: flo
 				e.ai_t = 0.70
 				e.lock_ang = dir.angle()
 				_enemy_fx_add("sector", e.pos, 0.70, 0.001, 0.0, 0.0, e.color,
-					{"ang": float(e.lock_ang), "half": 0.92, "r0": 40.0, "r1": 292.0})
+					{"ang": float(e.lock_ang), "half": 0.92, "r0": 40.0, "r1": 292.0, "follow_uid": int(e.uid)})
 				_play_sfx("warn", 0.86, -11.0)
 		"lamp_charge":
 			e.ai_t -= dt
@@ -9832,7 +10896,7 @@ func _th_coral_lantern(e: Dictionary, dir: Vector2, d: float, sp: float, dt: flo
 				e.ai = "lamp_sweep"
 				e.ai_t = 0.50
 				_enemy_fx_add("sector", e.pos, 0.001, 0.50, 0.14, float(e.bullet_dmg), e.color,
-					{"ang": float(e.lock_ang), "half": 0.36, "r0": 40.0, "r1": 292.0, "sweep": 1.14})
+					{"ang": float(e.lock_ang), "half": 0.36, "r0": 40.0, "r1": 292.0, "sweep": 1.14, "follow_uid": int(e.uid)})
 				_play_sfx("skill", 0.92, -9.0)
 		"lamp_sweep":
 			e.ai_t -= dt
@@ -9878,7 +10942,7 @@ func _th_ribbon_dancer(e: Dictionary, dir: Vector2, d: float, sp: float, dt: flo
 				e.ai_t = 0.72
 				var ang0: float = dir.angle() + PI * 0.25
 				_enemy_fx_add("cross", Vector2(e.pos), 0.72, 0.16, 0.18, float(e.bullet_dmg), e.color,
-					{"ang": ang0, "arms": 4, "length": 238.0, "halfwidth": 19.0})
+					{"ang": ang0, "arms": 4, "length": 238.0, "halfwidth": 19.0, "follow_uid": int(e.uid)})
 				_play_sfx("warn", 0.82, -12.0)
 		"ribbon_warn":
 			e.ai_t -= dt
@@ -10079,17 +11143,19 @@ func _th_wisteria_maid(e: Dictionary, dir: Vector2, d: float, sp: float, dt: flo
 				e.lock_ang = dir.angle()
 				e.vine_origin = e.pos
 				_enemy_fx_add("sector", e.vine_origin, 0.75, 0.001, 0.20, 0.0, e.color,
-					{"ang": float(e.lock_ang), "half": 0.72, "r0": 40.0, "r1": 286.0})
+					{"ang": float(e.lock_ang), "half": 0.72, "r0": 40.0, "r1": 286.0, "follow_uid": int(e.uid)})
 				_play_sfx("warn", 0.78, -12.0)
 		"vine_warn":
+			e.vine_origin = e.pos
 			e.ai_t -= dt
 			if e.ai_t <= 0.0:
 				e.ai = "vine_strike"
 				e.ai_t = 0.20
+				e.vine_origin = e.pos
 				# The broad wedge above is the promise. The live hitbox sweeps
 				# a narrow vine from its left edge to its right edge.
 				_enemy_fx_add("sector", e.vine_origin, 0.001, 0.20, 0.24, float(e.bullet_dmg), e.color,
-					{"ang": float(e.lock_ang), "half": 0.24, "r0": 40.0, "r1": 286.0, "sweep": 0.96})
+					{"ang": float(e.lock_ang), "half": 0.24, "r0": 40.0, "r1": 286.0, "sweep": 0.96, "follow_uid": int(e.uid)})
 				_play_sfx("swing", 0.90, -10.0)
 		"vine_strike":
 			e.ai_t -= dt

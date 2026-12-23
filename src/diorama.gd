@@ -4,6 +4,8 @@ extends Node3D
 
 const D = preload("res://src/data.gd")
 const NIGHT_ART = preload("res://src/night_artist.gd")
+const FORGE_ART = preload("res://src/forge_artist.gd")
+const LAVA_TILE_SHADER = preload("res://src/lava_tile.gdshader")
 const SCALE := 0.016
 const CENTER := Vector2(640.0, 374.0)
 const LOBBY_MIRROR := Vector2(304.0, 326.0)
@@ -12,18 +14,23 @@ const LOBBY_EXIT := Vector2(640.0, 238.0)
 
 var game
 var cam: Camera3D
+var key_light: DirectionalLight3D
 var actors: Node3D
 var stage: Node3D
 var floor_root: Node3D
 var hazard_root: Node3D
+var dressing_root: Node3D
 var hazard_room := -1
 var hazard_spikes: Array = []
 var hazard_pillars: Array = []
+var hazard_lava: Array = []
+var ultimate_lava_pool: Dictionary = {}
 var built_layout := ""
 var built_map_ref: Array = []
 var follow_lights: Array = []
 var built_floor := -1
 var player_view: Node3D
+var player_rig: Node3D
 var player_art := -1
 var guard_orbit: Node3D
 var guard_shields: Array = []
@@ -36,8 +43,14 @@ var hk_shield_rig: Node3D
 var hk_shield_mat: ShaderMaterial
 var hk_shield_lattice: MeshInstance3D
 var enemy_views: Dictionary = {}
+var enemy_alive: Dictionary = {}
+var enemy_stale: Array = []
+var aura_mesh: TorusMesh
+var shield_shell_mesh: SphereMesh
+var paper_lattice_mesh: ImmediateMesh
 var enemy_fx_root: Node3D
 var enemy_fx_views: Dictionary = {}
+var enemy_fx_pool: Dictionary = {}
 var p_nodes: Array = []
 var p_mats: Array = []
 var e_nodes: Array = []
@@ -63,6 +76,26 @@ var e_fx_pools: Dictionary = {}
 var e_fx_used: Dictionary = {}
 var hk_still_seen := false
 var hk_still_break_at := -100.0
+## Split-choir phase forms and their 3D harmonic laser live outside the normal
+## enemy pool because the original choir boss is hidden for the whole phrase.
+var split_choir_root: Node3D
+var split_choir_views: Array = []
+var split_choir_stage := -1
+var split_choir_laser: Dictionary = {}
+## Drowned diva wave walls, spiral vortex, coral anchors and burst are real
+## World-space meshes, animated from boss_ultimate rather than screen overlays.
+var diva_ultimate_root: Node3D
+var diva_ultimate_signature := ""
+var diva_wave_views: Array = []
+var diva_vortex_view: Dictionary = {}
+## Temple bells, target sigils, impact rings, stone fragments and floor cracks
+## for the Final Bell encounter. Everything here is real world-space geometry.
+var temple_bell_root: Node3D
+var temple_bell_views: Array = []
+var temple_crack_views: Dictionary = {}
+var temple_debris: Array = []
+var temple_dust: Array = []
+var temple_fx_clock := 0.0
 
 
 func _ready() -> void:
@@ -88,6 +121,16 @@ func _ready() -> void:
 	lobby_performers.name = "BackstageLobby"
 	lobby_performers.visible = false
 	add_child(lobby_performers)
+	split_choir_root = Node3D.new()
+	split_choir_root.name = "SplitChoir3D"
+	add_child(split_choir_root)
+	diva_ultimate_root = Node3D.new()
+	diva_ultimate_root.name = "DivaCurrent3D"
+	diva_ultimate_root.visible = false
+	add_child(diva_ultimate_root)
+	temple_bell_root = Node3D.new()
+	temple_bell_root.name = "TempleBell3D"
+	add_child(temple_bell_root)
 	_rebuild_stage(0)
 
 
@@ -128,8 +171,11 @@ func _sph(r: float, seg: int = 16) -> SphereMesh:
 	# Dense enough for smooth highlights at this camera distance, without
 	# tessellating every stud like a hero close-up. The previous ×2 / ×1.05
 	# multipliers made the performers four times heavier than needed.
-	m.radial_segments = clampi(seg, 12, 28)
-	m.rings = clampi(int(round(float(seg) * 0.7)), 8, 16)
+	# Strategy-camera silhouettes stay round at 10–16 radial slices; the old
+	# 28×16 hero tessellation was invisible at gameplay distance and dominated
+	# vertex work once forty-plus actors were on stage.
+	m.radial_segments = clampi(seg, 10, 16)
+	m.rings = clampi(int(round(float(seg) * 0.55)), 7, 10)
 	return m
 
 
@@ -138,8 +184,8 @@ func _cyl(rt: float, rb: float, h: float, seg: int = 16) -> CylinderMesh:
 	m.top_radius = rt
 	m.bottom_radius = rb
 	m.height = h
-	m.radial_segments = seg if seg <= 4 else clampi(seg, 12, 22)
-	m.rings = 2
+	m.radial_segments = seg if seg <= 4 else clampi(seg, 10, 18)
+	m.rings = 1
 	return m
 
 
@@ -153,8 +199,8 @@ func _tor(inner: float, outer: float, seg: int = 24) -> TorusMesh:
 	var m := TorusMesh.new()
 	m.inner_radius = inner
 	m.outer_radius = outer
-	m.rings = clampi(seg, 20, 36)
-	m.ring_segments = clampi(int(round(float(seg) * 0.27)), 10, 14)
+	m.rings = clampi(seg, 16, 26)
+	m.ring_segments = clampi(int(round(float(seg) * 0.20)), 7, 9)
 	return m
 
 
@@ -166,8 +212,11 @@ func _mi(parent: Node3D, mesh: Mesh, mat: Material, pos: Vector3 = Vector3.ZERO,
 	mi.position = pos
 	mi.rotation = rot
 	mi.scale = scl
-	var bounds: Vector3 = mesh.get_aabb().size
-	if maxf(bounds.x, maxf(bounds.y, bounds.z)) < 0.34:
+	# Shadow cost follows the rendered size, not the base mesh before node scale.
+	# Many ornaments share a unit sphere and shrink it to a bead; the old check
+	# saw a diameter of 2.0 and paid for a shadow draw call on every bead.
+	var bounds: Vector3 = mesh.get_aabb().size * Vector3(absf(scl.x), absf(scl.y), absf(scl.z))
+	if maxf(bounds.x, maxf(bounds.y, bounds.z)) < 0.56:
 		# Tiny studs, beads and trim do not need their own shadow draw call.
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(mi)
@@ -232,11 +281,14 @@ func _drop_floor_shadows() -> void:
 
 # ---------- real stage props: gilded columns and clockwork floor traps ----------
 func _clear_stage_hazards() -> void:
+	dressing_root = null
 	for c in hazard_root.get_children():
 		hazard_root.remove_child(c)
 		c.queue_free()
 	hazard_spikes.clear()
 	hazard_pillars.clear()
+	hazard_lava.clear()
+	ultimate_lava_pool.clear()
 	hazard_room = -1
 
 
@@ -250,8 +302,34 @@ func _build_stage_hazards() -> void:
 		_build_stage_pillar(game.room_pillars[hazard_room][i], i, accent)
 	for i in range(game.room_spikes.get(hazard_room, []).size()):
 		hazard_spikes.append(_build_stage_spike(game.room_spikes[hazard_room][i], i))
-	if hazard_room == 0:
+	for i in range(game.room_lava.get(hazard_room, []).size()):
+		hazard_lava.append(_build_stage_lava(game.room_lava[hazard_room][i], i))
+	if hazard_room == 0 and not bool(game.boss_lab_active):
 		_build_rest_corner(accent)
+	elif String(game.room_loot.get(hazard_room, "none")) in ["event", "event_used"]:
+		_build_dressing_mirror()
+
+
+func _build_dressing_mirror() -> void:
+	dressing_root = Node3D.new()
+	dressing_root.name = "DressingMirror"
+	dressing_root.position = w3(game._dressing_pos())
+	hazard_root.add_child(dressing_root)
+	var gold := _m(Color("#d8a759"), 0.3, 0.65)
+	var wood := _m(Color("#553044"), 0.42, 0.2)
+	var glass := _m(Color("#8dbbc5"), 0.16, 0.68, 0.12)
+	var light := _m(Color("#f6d593"), 0.3, 0.3, 0.8)
+	_mi(dressing_root, _cyl(0.66, 0.72, 0.12, 24), wood, Vector3(0, 0.06, 0))
+	_mi(dressing_root, _tor(0.61, 0.66, 32), gold, Vector3(0, 0.12, 0))
+	_mi(dressing_root, _cyl(0.07, 0.12, 0.65, 16), gold, Vector3(0, 0.44, 0))
+	var rotation := Vector3(PI * 0.5, 0, 0)
+	var oval := Vector3(0.75, 1.25, 1.0)
+	_mi(dressing_root, _cyl(0.57, 0.57, 0.10, 32), glass, Vector3(0, 1.34, 0), rotation, Vector3(0.75, 1, 1.25))
+	_mi(dressing_root, _tor(0.55, 0.63, 36), gold, Vector3(0, 1.34, 0.06), rotation, oval)
+	for i in range(12):
+		var angle: float = TAU * float(i) / 12.0
+		_mi(dressing_root, _sph(0.045, 12), light, Vector3(cos(angle) * 0.45, 1.34 + sin(angle) * 0.75, 0.08))
+	_mi(dressing_root, _sph(0.10, 14), gold, Vector3(0, 2.12, 0))
 
 
 func _build_rest_corner(accent: Color) -> void:
@@ -400,6 +478,13 @@ func _build_stage_pillar(item: Dictionary, index: int, accent: Color) -> void:
 	lamp.omni_range = 2.25
 	lamp.omni_attenuation = 1.5
 	root.add_child(lamp)
+	# Bake the dozens of rigid column ornaments by shared material while keeping
+	# the gyroscope rotor and the light as live children.
+	root.remove_child(gimbal)
+	root.remove_child(lamp)
+	_merge_enemy_rig_meshes(root)
+	root.add_child(gimbal)
+	root.add_child(lamp)
 	hazard_pillars.append({"root": root, "rotor": rotor, "lamp_mat": lamp_mat, "lamp": lamp, "index": index})
 
 
@@ -461,7 +546,398 @@ func _build_stage_spike(item: Dictionary, index: int) -> Dictionary:
 		var side := _mi(riser, _blade_mesh(S * 0.118, length, 6), blade if i % 2 == 0 else blade_edge,
 			base + dir * length * 0.5)
 		side.quaternion = Quaternion(Vector3.UP, dir.normalized())
+	# Keep the rising blade rose live but bake the static plate and radial vanes.
+	root.remove_child(riser)
+	_merge_enemy_rig_meshes(root)
+	root.add_child(riser)
 	return {"root": root, "riser": riser, "glow_mat": glow_mat, "spike": item}
+
+
+func _lava_rim_mesh(w: float, d: float, lip: float = 0.060, drop: float = 0.014, depth: float = 0.040) -> ArrayMesh:
+	# A continuous cooled-crust bevel around the tile depression. It is one
+	# sloped ring with real side walls, not four decorative guide strips.
+	var hw := w * 0.5
+	var hd := d * 0.5
+	var outer: Array[Vector3] = [
+		Vector3(-hw, 0.002, -hd), Vector3(hw, 0.002, -hd),
+		Vector3(hw, 0.002, hd), Vector3(-hw, 0.002, hd),
+	]
+	var inner: Array[Vector3] = [
+		Vector3(-hw + lip, -drop, -hd + lip), Vector3(hw - lip, -drop, -hd + lip),
+		Vector3(hw - lip, -drop, hd - lip), Vector3(-hw + lip, -drop, hd - lip),
+	]
+	var bottom: Array[Vector3] = []
+	var inner_bottom: Array[Vector3] = []
+	for o in outer:
+		bottom.append(Vector3(o.x, -depth, o.z))
+	for q in inner:
+		inner_bottom.append(Vector3(q.x, -depth, q.z))
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in range(4):
+		var j: int = (i + 1) % 4
+		# Sloped top lip, outside wall and inside wall.
+		for tri in [
+			[outer[i], inner[i], inner[j]], [outer[i], inner[j], outer[j]],
+			[bottom[i], bottom[j], outer[j]], [bottom[i], outer[j], outer[i]],
+			[inner[i], inner_bottom[i], inner_bottom[j]], [inner[i], inner_bottom[j], inner[j]],
+		]:
+			st.add_vertex(tri[0]); st.add_vertex(tri[1]); st.add_vertex(tri[2])
+	return st.commit()
+
+
+func _build_stage_lava(item: Dictionary, index: int) -> Dictionary:
+	# Molten floor tiles replace the original 7×7 deck tiles in place. There is
+	# no round basin, ring or hovering prop: each slab occupies the same tile
+	# footprint and sits inside one continuous cooled-crust bevel.
+	# One procedural spatial shader supplies domain-warped flow, drifting cooled
+	# crust, hot seams and short-lived bubbles entirely on the GPU.
+	var root := Node3D.new()
+	root.name = "MoltenFloorField%d" % index
+	hazard_root.add_child(root)
+	var phase: float = float(item.get("phase", 0.0))
+	var mat := ShaderMaterial.new()
+	mat.shader = LAVA_TILE_SHADER
+	mat.set_shader_parameter("seed", phase * 0.713 + float(index) * 1.37)
+	mat.set_shader_parameter("flow_speed", 0.90 + 0.13 * float(int(item.get("seed", 1)) % 5))
+	var rim_mat := _m(Color("#21141a"), 0.64, 0.15, 0.035)
+	rim_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	for ti in range(item.get("tiles", []).size()):
+		var rect: Rect2 = item.tiles[ti]
+		var mid: Vector2 = rect.get_center()
+		var c3: Vector3 = w3(mid, 0.0)
+		var w: float = rect.size.x * SCALE - 0.024
+		var d: float = rect.size.y * SCALE - 0.024
+		var slab := _mi(root, _box(Vector3(w, 0.040, d)), mat, Vector3(c3.x, -0.034, c3.z))
+		slab.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var lip := _mi(root, _lava_rim_mesh(w, d), rim_mat, Vector3(c3.x, 0.0, c3.z))
+		lip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return {"root": root, "phase": phase, "material": mat}
+
+
+func _sync_ultimate_lava() -> void:
+	if not ultimate_lava_pool.is_empty() and (game.boss_ultimate.is_empty() or String(game.boss_ultimate.get("kind", "")) != "molten_pour"):
+		for v in ultimate_lava_pool.values():
+			if is_instance_valid(v) and is_instance_valid(v.get("root", null)):
+				(v.root as Node3D).visible = false
+		return
+	if game.boss_ultimate.is_empty() or String(game.boss_ultimate.get("kind", "")) != "molten_pour":
+		return
+	var state: Dictionary = game.boss_ultimate
+	var recs: Array = state.get("data", {}).get("lava_tiles", [])
+	var active: Dictionary = {}
+	for rec in recs:
+		var key: int = int(rec.key)
+		active[key] = true
+		var view: Dictionary = ultimate_lava_pool.get(key, {})
+		if view.is_empty():
+			view = _build_stage_lava({"tiles": [rec.tile], "phase": 0.77 + float(key) * 0.31, "seed": key + 19}, 100 + key)
+			ultimate_lava_pool[key] = view
+		var root: Node3D = view.root
+		root.visible = true
+		# Runtime-poured tiles arrive after the original floor was built, so their
+		# independent overlay sits just above it; persistent map lava replaces
+		# the source tile and remains recessed in its cooled bevel.
+		root.position.y = 0.026
+		var mat: ShaderMaterial = view.material
+		var age: float = float(state.elapsed) - float(rec.born)
+		var final_pulse: bool = bool(state.data.get("pulse_done", false))
+		mat.set_shader_parameter("emission_gain", 1.36 if age < 0.35 else (1.18 if final_pulse else 0.82))
+		mat.set_shader_parameter("flow_speed", 1.72 if age < 0.35 else 1.02)
+	for key in ultimate_lava_pool.keys():
+		if not active.has(key):
+			var stale: Dictionary = ultimate_lava_pool[key]
+			if is_instance_valid(stale.get("root", null)):
+				(stale.root as Node3D).visible = false
+
+
+# ---------- split choir: real phase forms and a physical harmonic beam ----------
+func _build_split_choir_form(color: Color, index: int, stage: int) -> Dictionary:
+	var root := Node3D.new()
+	root.name = "SplitChoirVoice%d" % (index + 1)
+	var rig := _rig(root)
+	var deep: Color = color.lerp(Color("#17142a"), 0.62)
+	var mid: Color = color.darkened(0.10)
+	var light: Color = color.lightened(0.28)
+	var robe_mat := _m(deep, 0.42, 0.24, 0.06)
+	var color_mat := _m(mid, 0.30, 0.34, 0.38)
+	var trim_mat := _m(Color("#e6b861"), 0.28, 0.72, 0.08)
+	var halo_mat := _m(light, 0.24, 0.12, 1.15)
+	var porcelain := _m(Color("#f1dfbd"), 0.42, 0.08, 0.05)
+	var ink := _m(Color("#241629"), 0.38, 0.02)
+	# A single, individual masked soprano: full pleated robe, coloured sash,
+	# porcelain mask, raised conductor hands and a halo of actual 3D notes.
+	_mi(rig, _cyl(0.24, 0.58, 1.08, 18), robe_mat, Vector3(0.0, 0.54, 0.0))
+	_mi(rig, _tor(0.50, 0.60, 28), color_mat, Vector3(0.0, 0.075, 0.0), Vector3.ZERO, Vector3(1.0, 0.72, 1.0))
+	_mi(rig, _cyl(0.18, 0.42, 0.78, 16), color_mat, Vector3(0.0, 0.64, 0.07), Vector3.ZERO, Vector3(0.78, 1.0, 0.64))
+	_mi(rig, _box(Vector3(0.12, 0.74, 0.055)), trim_mat, Vector3(-0.02, 0.61, 0.255), Vector3(0.03, 0.0, -0.28))
+	_mi(rig, _tor(0.30, 0.37, 24), trim_mat, Vector3(0.0, 0.78, 0.03), Vector3.ZERO, Vector3(0.92, 0.62, 0.78))
+	for side in [-1.0, 1.0]:
+		_mi(rig, _sph(0.135, 12), robe_mat, Vector3(side * 0.28, 1.03, 0.07), Vector3.ZERO, Vector3(1.05, 0.92, 0.95))
+		_mi(rig, _sph(0.07, 12), color_mat, Vector3(side * 0.28, 1.12, 0.13))
+	# Arms are separate rigs so the inhale lifts both hands toward the mask.
+	var arm_l := Node3D.new()
+	arm_l.name = "LeftArm"
+	arm_l.position = Vector3(-0.28, 1.02, 0.08)
+	rig.add_child(arm_l)
+	_rod(arm_l, Vector3.ZERO, Vector3(-0.24, -0.22, 0.14), 0.065, robe_mat)
+	_mi(arm_l, _sph(0.078, 12), porcelain, Vector3(-0.25, -0.23, 0.15))
+	var arm_r := Node3D.new()
+	arm_r.name = "RightArm"
+	arm_r.position = Vector3(0.28, 1.02, 0.08)
+	rig.add_child(arm_r)
+	_rod(arm_r, Vector3.ZERO, Vector3(0.24, -0.22, 0.14), 0.065, robe_mat)
+	_mi(arm_r, _sph(0.078, 12), porcelain, Vector3(0.25, -0.23, 0.15))
+	# Dark hair mass behind the porcelain mask keeps a strong readable profile.
+	_mi(rig, _sph(0.34, 16), robe_mat, Vector3(0.0, 1.60, -0.035), Vector3.ZERO, Vector3(0.95, 1.02, 0.68))
+	var head := Node3D.new()
+	head.name = "MaskHead"
+	head.position = Vector3(0.0, 1.61, 0.08)
+	rig.add_child(head)
+	_mi(head, _sph(0.30, 16), porcelain, Vector3.ZERO, Vector3.ZERO, Vector3(0.82, 1.02, 0.58))
+	_mi(head, _tor(0.275, 0.325, 26), trim_mat, Vector3(0.0, 0.0, 0.015), Vector3(PI * 0.5, 0.0, 0.0), Vector3(0.84, 1.03, 0.34))
+	for side in [-1.0, 1.0]:
+		_mi(head, _sph(0.034, 10), ink, Vector3(side * 0.112, 0.055, 0.166), Vector3.ZERO, Vector3(1.45, 0.48, 0.32))
+		_mi(head, _box(Vector3(0.118, 0.013, 0.016)), trim_mat, Vector3(side * 0.116, 0.135, 0.169), Vector3(0.0, 0.0, side * -0.16))
+		_mi(head, _sph(0.037, 10), color_mat, Vector3(side * 0.185, -0.055, 0.147), Vector3.ZERO, Vector3(0.9, 1.2, 0.28))
+	var mouth := _mi(head, _sph(0.064, 12), ink, Vector3(0.0, -0.125, 0.187), Vector3.ZERO, Vector3(1.0, 0.48, 0.45))
+	# A sculpted vertical halo and three suspended note-heads carry the form's
+	# colour above floor clutter and stay readable from the strategy camera.
+	_mi(rig, _tor(0.43, 0.495, 30), halo_mat, Vector3(0.0, 1.60, -0.085), Vector3(PI * 0.5, 0.0, 0.0))
+	for ni in range(3):
+		var na: float = -0.62 + float(ni) * 0.62
+		var note_pos := Vector3(sin(na) * 0.48, 2.11 + 0.06 * cos(float(ni) * 1.7), -0.015)
+		_mi(rig, _sph(0.055, 10), halo_mat, note_pos, Vector3.ZERO, Vector3(1.0, 0.78, 0.72))
+		_rod(rig, note_pos + Vector3(0.02, 0.01, 0.0), note_pos + Vector3(0.02, 0.17, 0.0), 0.012, trim_mat)
+	return {
+		"root": root, "rig": rig, "head": head, "mouth": mouth,
+		"arm_l": arm_l, "arm_r": arm_r,
+		"robe_mat": robe_mat, "color_mat": color_mat, "halo_mat": halo_mat,
+		"base_scale": 0.84 if stage == 2 else 0.64, "color": color,
+	}
+
+
+func _ensure_split_choir_laser() -> void:
+	if not split_choir_laser.is_empty() and is_instance_valid(split_choir_laser.get("root", null)):
+		return
+	var root := Node3D.new()
+	root.name = "SplitChoirHarmonicLaser"
+	split_choir_root.add_child(root)
+	var outer_mat := _fx_mat(Color("#ff8a38"), 0.24, 1.8)
+	var mid_mat := _fx_mat(Color("#ffd06d"), 0.62, 2.25)
+	var core_mat := _fx_mat(Color("#fff4cf"), 0.96, 2.8)
+	var aim_mat := _fx_mat(Color("#ffd47b"), 0.68, 2.1)
+	var core_glow_mat := _fx_mat(Color("#ffc35c"), 0.36, 2.2)
+	var aim_line := _mi(root, _cyl(1.0, 1.0, 1.0, 14), aim_mat)
+	var beam_outer := _mi(root, _cyl(1.0, 1.0, 1.0, 18), outer_mat)
+	var beam_mid := _mi(root, _cyl(1.0, 1.0, 1.0, 18), mid_mat)
+	var beam_core := _mi(root, _cyl(1.0, 1.0, 1.0, 18), core_mat)
+	var core_glow := _mi(root, _sph(1.0, 16), core_glow_mat)
+	var core := _mi(root, _sph(1.0, 16), core_mat)
+	var halo := _mi(root, _tor(0.44, 0.64, 28), _fx_mat(Color("#ffd27a"), 0.72, 2.0))
+	var light := OmniLight3D.new()
+	light.name = "HarmonicLaserLight"
+	light.light_color = Color("#ffc56e")
+	light.light_energy = 0.0
+	light.omni_range = 3.2
+	light.shadow_enabled = false
+	root.add_child(light)
+	var motes: Array = []
+	for mi in range(14):
+		motes.append(_mi(root, _sph(0.065 if mi % 2 == 0 else 0.045, 8), core_mat if mi % 3 == 0 else _fx_mat(Color("#ffd47a"), 0.82, 2.4)))
+	for node in [aim_line, beam_outer, beam_mid, beam_core, core_glow, core, halo] + motes:
+		(node as MeshInstance3D).visible = false
+		(node as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	split_choir_laser = {
+		"root": root, "aim_line": aim_line, "beam_outer": beam_outer,
+		"beam_mid": beam_mid, "beam_core": beam_core, "core": core,
+		"core_glow": core_glow, "halo": halo, "light": light, "motes": motes,
+		"outer_mat": outer_mat, "mid_mat": mid_mat, "core_mat": core_mat,
+		"aim_mat": aim_mat, "core_glow_mat": core_glow_mat,
+	}
+
+
+func _rebuild_split_choir_forms(stage: int, forms: Array) -> void:
+	for view in split_choir_views:
+		if is_instance_valid(view.get("root", null)):
+			(view.root as Node3D).queue_free()
+	split_choir_views.clear()
+	split_choir_stage = stage
+	var palette: Array = [Color("#ffad66"), Color("#72d7d1"), Color("#ef7da5"), Color("#b79bff")]
+	for fi in range(forms.size()):
+		var form: Dictionary = forms[fi]
+		var view: Dictionary = _build_split_choir_form(palette[clampi(fi, 0, palette.size() - 1)], fi, stage)
+		split_choir_root.add_child(view.root)
+		split_choir_views.append(view)
+	_ensure_split_choir_laser()
+
+
+func _place_split_beam(mesh: MeshInstance3D, origin: Vector3, dir2: Vector2, length: float, radius: float) -> void:
+	var dir3: Vector3 = Vector3(dir2.x, 0.0, dir2.y).normalized()
+	if dir3.length_squared() < 0.01:
+		dir3 = Vector3(0.0, 0.0, 1.0)
+	mesh.quaternion = Quaternion(Vector3.UP, dir3)
+	mesh.position = origin + dir3 * length * 0.5
+	mesh.scale = Vector3(radius, length, radius)
+
+
+func _sync_split_choir_laser(st: Dictionary, data: Dictionary) -> void:
+	_ensure_split_choir_laser()
+	var view: Dictionary = split_choir_laser
+	var stage: int = int(data.get("stage", 2))
+	var t: float = float(st.elapsed)
+	var center: Vector2 = data.center
+	var base: Vector3 = w3(center, 0.54)
+	var show_any: bool = stage == 3 and t >= float(data.converge_start)
+	if not show_any:
+		for key in ["aim_line", "beam_outer", "beam_mid", "beam_core", "core", "core_glow", "halo", "light"]:
+			var obj = view[key]
+			if obj is Node3D:
+				(obj as Node3D).visible = false
+		for mote in view.motes:
+			(mote as MeshInstance3D).visible = false
+		return
+	var conv_end: float = float(data.converge_end)
+	var laser_start: float = float(data.laser_start)
+	var laser_end: float = float(data.laser_end)
+	var charge_u: float = smoothstep(0.0, 1.0, clampf((t - float(data.converge_start)) / maxf(laser_start - float(data.converge_start), 0.01), 0.0, 1.0))
+	var laser_fade: float = 1.0
+	var laser_on: bool = t >= laser_start and t < laser_end + 0.30
+	if t >= laser_end:
+		laser_fade = clampf(1.0 - (t - laser_end) / 0.30, 0.0, 1.0)
+	var aim_dir: Vector2 = Vector2.from_angle(float(data.get("aim_angle", 0.0)))
+	var laser_dir: Vector2 = Vector2.from_angle(float(data.get("laser_angle", data.get("aim_angle", 0.0))))
+	var aim_line: MeshInstance3D = view.aim_line
+	var beam_outer: MeshInstance3D = view.beam_outer
+	var beam_mid: MeshInstance3D = view.beam_mid
+	var beam_core: MeshInstance3D = view.beam_core
+	var core: MeshInstance3D = view.core
+	var core_glow: MeshInstance3D = view.core_glow
+	var halo: MeshInstance3D = view.halo
+	var light: OmniLight3D = view.light
+	var pulse: float = 0.5 + 0.5 * sin(t * 30.0)
+	var base_radius: float = float(data.get("laser_half_width", 30.0)) * SCALE
+	core.visible = true
+	core_glow.visible = true
+	halo.visible = true
+	core.position = base
+	core_glow.position = base
+	halo.position = Vector3(base.x, 0.10, base.z)
+	core.rotation = Vector3(t * 0.9, t * 1.3, t * 0.55)
+	var core_scale: float = lerpf(0.09, 0.38, charge_u)
+	if laser_on:
+		core_scale = (0.34 + 0.07 * pulse) * laser_fade
+	core.scale = Vector3.ONE * core_scale
+	core_glow.scale = Vector3.ONE * (core_scale * (1.7 + 0.25 * pulse))
+	halo.scale = Vector3.ONE * lerpf(0.55, 1.7, charge_u) * (0.90 if laser_on else 1.0)
+	halo.rotation = Vector3(0.0, t * 1.5, 0.0)
+	light.position = base
+	light.light_energy = (0.55 + 1.65 * charge_u + (0.55 * pulse if laser_on else 0.0)) * laser_fade
+	(core.material_override as StandardMaterial3D).albedo_color.a = 0.96
+	core_glow.scale = Vector3.ONE * maxf(core_glow.scale.x, 0.01)
+	# Thin physical aiming rod before the beam fires.
+	aim_line.visible = t >= conv_end and t < laser_start
+	if aim_line.visible:
+		_place_split_beam(aim_line, base, aim_dir, 22.0, 0.025 + 0.035 * charge_u)
+		var am: StandardMaterial3D = view.aim_mat
+		am.albedo_color = Color(1.0, 0.82, 0.42, 0.24 + 0.46 * charge_u)
+		am.emission_energy_multiplier = 1.8 + charge_u
+	# Full beam uses three concentric real cylinders and follows the limited-turn
+	# laser angle already resolved by the gameplay state.
+	for node in [beam_outer, beam_mid, beam_core]:
+		(node as MeshInstance3D).visible = laser_on
+	if laser_on:
+		var length: float = 25.6
+		_place_split_beam(beam_outer, base, laser_dir, length, base_radius * (1.15 + 0.08 * pulse) * laser_fade)
+		_place_split_beam(beam_mid, base, laser_dir, length, base_radius * 0.66 * laser_fade)
+		_place_split_beam(beam_core, base, laser_dir, length, base_radius * 0.28 * laser_fade)
+		(view.outer_mat as StandardMaterial3D).albedo_color = Color(1.0, 0.38, 0.14, (0.16 + 0.09 * pulse) * laser_fade)
+		(view.mid_mat as StandardMaterial3D).albedo_color = Color(1.0, 0.72, 0.34, 0.58 * laser_fade)
+		(view.core_mat as StandardMaterial3D).albedo_color = Color(1.0, 0.95, 0.78, 0.93 * laser_fade)
+	# Real glowing motes spiral into the core while charging, then ride the beam.
+	var dir3: Vector3 = Vector3(laser_dir.x, 0.0, laser_dir.y).normalized()
+	var perp: Vector3 = Vector3(-dir3.z, 0.0, dir3.x)
+	var motes: Array = view.motes
+	for mi in range(motes.size()):
+		var mote: MeshInstance3D = motes[mi]
+		mote.visible = true
+		var phase: float = float(mi) * TAU / float(motes.size())
+		if laser_on:
+			var along: float = fposmod(t * 2.1 + float(mi) * 1.17, 6.2)
+			var side: float = sin(t * 7.5 + phase) * base_radius * (0.75 + 0.25 * float(mi % 3))
+			mote.position = base + dir3 * along + perp * side + Vector3(0.0, cos(t * 9.0 + phase) * 0.22, 0.0)
+			mote.scale = Vector3.ONE * (0.55 + 0.35 * sin(t * 11.0 + phase))
+		else:
+			var rad: float = lerpf(1.10, 0.28, charge_u) + 0.10 * sin(t * 4.0 + phase)
+			mote.position = base + Vector3(cos(phase + t * 2.3) * rad, sin(t * 3.0 + phase) * 0.24, sin(phase + t * 2.3) * rad)
+			mote.scale = Vector3.ONE * (0.46 + 0.28 * charge_u)
+
+
+func _sync_split_choir_3d() -> void:
+	if not is_instance_valid(split_choir_root):
+		return
+	var active: bool = not game.boss_ultimate.is_empty() and String(game.boss_ultimate.get("kind", "")) == "four_choirs"
+	if not active:
+		split_choir_root.visible = false
+		return
+	var st: Dictionary = game.boss_ultimate
+	var data: Dictionary = st.data
+	var stage: int = int(data.get("stage", 2))
+	var forms: Array = data.get("forms", [])
+	if forms.is_empty():
+		split_choir_root.visible = false
+		return
+	split_choir_root.visible = true
+	if stage != split_choir_stage or split_choir_views.size() != forms.size():
+		_rebuild_split_choir_forms(stage, forms)
+	var t: float = float(st.elapsed)
+	var intro: float = float(st.intro)
+	var wake_u: float = smoothstep(0.0, 1.0, clampf(t / maxf(intro * 0.78, 0.01), 0.0, 1.0))
+	var flashes: Dictionary = data.get("form_flash", {})
+	var sim: float = float(game.anim_time)
+	for fi in range(mini(forms.size(), split_choir_views.size())):
+		var form: Dictionary = forms[fi]
+		var view: Dictionary = split_choir_views[fi]
+		var root: Node3D = view.root
+		var rig: Node3D = view.rig
+		var head: Node3D = view.head
+		var arm_l: Node3D = view.arm_l
+		var arm_r: Node3D = view.arm_r
+		var pos: Vector2 = form.pos
+		var aim: Vector2 = game.player.pos - pos
+		if aim.length_squared() < 1.0:
+			aim = Vector2.UP
+		aim = aim.normalized()
+		var next_t: float = float(game._choir_next_fire_time(data, fi, t))
+		var wind_left: float = next_t - t
+		var winding: bool = t >= intro and wind_left >= 0.0 and wind_left <= 0.28
+		var wind: float = clampf(1.0 - wind_left / 0.28, 0.0, 1.0) if winding else 0.0
+		var flash: float = clampf(float(flashes.get(fi, 0.0)) / 0.24, 0.0, 1.0)
+		var bob: float = sin(sim * (3.3 + 0.17 * float(fi)) + float(fi) * 1.4) * 0.035
+		root.visible = true
+		root.position = w3(pos, 0.0) + Vector3(0.0, 0.035 + bob, 0.0)
+		root.rotation.y = PI * 0.5 - aim.angle()
+		var base_scale: float = float(view.base_scale)
+		var pulse: float = 1.0 + 0.025 * sin(sim * 4.2 + float(fi) * 1.7) + 0.055 * flash
+		root.scale = Vector3.ONE * base_scale * lerpf(0.24, 1.0, wake_u) * pulse
+		# The whole body swells and leans forward during the inhaled beat.
+		rig.scale = Vector3(1.0 + 0.09 * wind + 0.025 * flash, 1.0 - 0.055 * wind + 0.035 * flash, 1.0 + 0.13 * wind + 0.035 * flash)
+		rig.rotation = Vector3(0.11 * wind - 0.04 * flash, 0.035 * sin(sim * 2.1 + float(fi)), 0.025 * sin(sim * 2.7 + float(fi) * 0.8))
+		head.rotation.x = -0.10 * wind + 0.08 * flash
+		head.rotation.z = 0.04 * sin(sim * 2.3 + float(fi))
+		var mouth: MeshInstance3D = view.mouth
+		mouth.scale = Vector3(1.0 + 0.48 * wind + 0.38 * flash, 0.48 + 1.05 * wind + 0.56 * flash, 0.45 + 0.36 * wind)
+		arm_l.rotation.z = 0.08 * sin(sim * 2.0 + float(fi)) + 0.44 * wind + 0.18 * flash
+		arm_r.rotation.z = -0.08 * sin(sim * 2.0 + float(fi)) - 0.44 * wind - 0.18 * flash
+		arm_l.rotation.x = -0.12 * wind
+		arm_r.rotation.x = -0.12 * wind
+		var color_mat: StandardMaterial3D = view.color_mat
+		var halo_mat: StandardMaterial3D = view.halo_mat
+		var robe_mat: StandardMaterial3D = view.robe_mat
+		color_mat.emission_energy_multiplier = 0.34 + 0.45 * wind + 1.65 * flash
+		halo_mat.emission_energy_multiplier = 0.95 + 0.75 * wind + 3.2 * flash + 0.25 * (0.5 + 0.5 * sin(sim * 5.0 + float(fi)))
+		robe_mat.emission_energy_multiplier = 0.05 + 0.16 * wind + 0.30 * flash
+	_sync_split_choir_laser(st, data)
 
 
 func _animate_stage_hazards() -> void:
@@ -498,8 +974,6 @@ func _animate_stage_hazards() -> void:
 		gm.albedo_color = gc
 		gm.emission = gc
 		gm.emission_energy_multiplier = energy
-
-
 # ---------- world, camera, stage ----------
 func _build_environment() -> void:
 	var we := WorldEnvironment.new()
@@ -522,6 +996,7 @@ func _build_environment() -> void:
 	cam.look_at_from_position(target + Vector3(0.0, 15.25, 13.25), target, Vector3.UP)
 	cam.current = true
 	var key := DirectionalLight3D.new()
+	key_light = key
 	key.rotation_degrees = Vector3(-54.0, -28.0, 0.0)
 	key.light_color = Color("#ffe2bd")
 	key.light_energy = 1.02
@@ -553,233 +1028,6 @@ func _build_environment() -> void:
 	follow_lights.append({"node": front, "offset": Vector3(0.0, 8.5, 10.0)})
 
 
-func _build_solo_room(fi: int) -> void:
-	if fi == built_floor:
-		return
-	built_floor = fi
-	for c in stage.get_children():
-		c.queue_free()
-	var f = D.FLOORS[fi]
-	var ac: Color = f.accent
-	var ac2: Color = f.accent2
-	var floor_base: Color = f.floor_a
-	var floor_b: Color = f.floor_b
-	# Heavy wooden deck under the tiles.
-	_mi(stage, _box(Vector3(20.0, 0.36, 9.9)), _m(Color("#171320"), 0.62, 0.15), Vector3(0.0, -0.33, 0.0))
-	# Checkerboard dance floor: real tiles with tiny gaps for the grid to read in perspective.
-	var cols := 8
-	var rows := 12
-	var tile_w := 19.39 / float(cols)
-	var tile_d := 9.28 / float(rows)
-	var light_col := floor_base.lerp(floor_b, 0.22).lightened(0.035)
-	var dark_col := floor_base.lerp(floor_b, 0.52).darkened(0.06)
-	var mat_a := _m(light_col, 0.56, 0.15)
-	var mat_b := _m(dark_col, 0.56, 0.15)
-	for r in range(rows):
-		for c in range(cols):
-			var cx := -9.695 + (float(c) + 0.5) * tile_w
-			var cz := -4.64 + (float(r) + 0.5) * tile_d
-			var mi := _mi(stage, _box(Vector3(tile_w - 0.025, 0.035, tile_d - 0.025)),
-				mat_a if (r + c) % 2 == 0 else mat_b, Vector3(cx, -0.0175, cz))
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	# Brass rim, like the lip of a proscenium model.
-	var rim := _m(ac2.lerp(Color("#e9bd74"), 0.55), 0.33, 0.65)
-	for sx in [-1.0, 1.0]:
-		_mi(stage, _box(Vector3(0.11, 0.16, 9.46)), rim, Vector3(sx * 9.755, -0.015, 0.0))
-	for sz in [-1.0, 1.0]:
-		_mi(stage, _box(Vector3(19.62, 0.16, 0.11)), rim, Vector3(0.0, -0.015, sz * 4.725))
-	# Every act gets its own architecture behind the dance floor.
-	var wall_col: Color = f.bg.lightened(0.045).lerp(ac, 0.1)
-	_mi(stage, _box(Vector3(20.2, 3.5, 0.24)), _m(wall_col, 0.82), Vector3(0.0, 1.25, -5.45))
-	if fi == 0:
-		_backdrop_backstage(ac, ac2, rim)
-	elif fi == 1:
-		_backdrop_inverted(ac, ac2, rim)
-	else:
-		_backdrop_clocktower(ac, ac2, rim)
-	_mi(stage, _box(Vector3(20.1, 0.14, 0.5)), _m(rim.albedo_color, 0.4, 0.55), Vector3(0.0, 3.13, -4.92))
-	# Footlights along the front lip.
-	var bulb_col: Color = Color("#ffd58e") if fi == 0 else (Color("#d9caff") if fi == 1 else Color("#9ceada"))
-	var bulb := _m(bulb_col, 0.3, 0.1, 2.6)
-	for i in range(11):
-		var lx := -8.8 + float(i) * 1.76
-		_mi(stage, _sph(0.075), bulb, Vector3(lx, 0.105, 4.95))
-		_mi(stage, _cyl(0.11, 0.14, 0.13), _m(Color("#3a2a22"), 0.5, 0.4), Vector3(lx, 0.055, 5.06))
-	# Floor diagram for each act.
-	# 地板上的节目单暗纹：嵌在木地板里的哑光漆，不能抢演员。
-	var pattern_mat := _m(ac.darkened(0.18).lerp(Color("#d9b784"), 0.30), 0.66, 0.08)
-	var pattern_soft := _m(ac2.darkened(0.22).lerp(ac, 0.28), 0.68, 0.06)
-	if fi == 0:
-		_mi(stage, _tor(2.79, 2.855, 56), pattern_mat, Vector3(0.0, 0.012, 0.0), Vector3.ZERO, Vector3(1.0, 0.08, 1.0))
-		_mi(stage, _tor(1.52, 1.56, 44), pattern_soft, Vector3(0.0, 0.012, 0.0), Vector3.ZERO, Vector3(1.0, 0.08, 1.0))
-	elif fi == 1:
-		for i in range(3):
-			var rr := 3.0 - float(i) * 0.72
-			_mi(stage, _tor(rr, rr + 0.04, 48), pattern_mat if i != 1 else pattern_soft,
-				Vector3(0.0, 0.012, 0.0), Vector3.ZERO, Vector3(1.0, 0.08, 0.62))
-	else:
-		_mi(stage, _tor(3.17, 3.225, 56), pattern_mat, Vector3(0.0, 0.012, 0.0), Vector3.ZERO, Vector3(1.0, 0.08, 1.0))
-		_mi(stage, _tor(2.07, 2.105, 44), pattern_soft, Vector3(0.0, 0.012, 0.0), Vector3.ZERO, Vector3(1.0, 0.08, 1.0))
-		for i in range(12):
-			var a := TAU * float(i) / 12.0
-			var tick := _mi(stage, _box(Vector3(0.095 if i % 3 == 0 else 0.045, 0.018, 0.34)), pattern_mat,
-				Vector3(sin(a) * 2.78, 0.013, cos(a) * 2.78), Vector3(0.0, a, 0.0))
-			tick.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-
-
-# ---------- one proscenium for each night ----------
-func _backdrop_backstage(ac: Color, ac2: Color, rim: Material) -> void:
-	# Act I — a working backstage: velvet wings, brass tie-backs and hanging lamps.
-	var drapes := [Color("#261426"), Color("#361931"), Color("#24132a"), Color("#3d1d37"), Color("#281528")]
-	for i in range(7):
-		var dx := -9.0 + float(i) * 3.0
-		var col: Color = drapes[i % drapes.size()].lerp(ac, 0.055)
-		var cloth := _m(col, 0.9)
-		var lining := _m(col.lightened(0.08), 0.86)
-		_mi(stage, _cyl(0.42, 0.52, 3.2, 32), cloth, Vector3(dx, 1.35, -5.08))
-		_mi(stage, _sph(0.46, 32), lining, Vector3(dx, 2.95, -5.08), Vector3.ZERO, Vector3(1.0, 0.55, 1.0))
-		# Folded velvet ribs and a tasselled tie-back ring on every wing.
-		for k in range(4):
-			var a := TAU * float(k) / 4.0 + 0.62
-			_rod(stage, Vector3(dx + cos(a) * 0.38, 0.02, -5.08 + sin(a) * 0.38),
-				Vector3(dx + cos(a) * 0.43, 2.72, -5.08 + sin(a) * 0.43), 0.032, lining)
-		_mi(stage, _tor(0.418, 0.475, 32), rim, Vector3(dx, 2.12, -5.08), Vector3.ZERO, Vector3(1.0, 0.34, 1.0))
-		_mi(stage, _sph(0.072, 20), rim, Vector3(dx + 0.46, 2.09, -4.78))
-		_mi(stage, _cyl(0.0, 0.052, 0.25, 16), lining, Vector3(dx + 0.46, 1.92, -4.78))
-	# Garlands of brass beads and flying ropes across the fly loft.
-	var rope := _m(Color("#8a6a52"), 0.78, 0.08)
-	for i in range(33):
-		var t := float(i) / 32.0
-		_mi(stage, _sph(0.036, 14), rim, Vector3(-9.4 + t * 18.8, 3.03 - absf(sin(t * PI * 5.0)) * 0.16, -4.84))
-	for i in range(5):
-		var rx := -7.8 + float(i) * 3.9
-		_mi(stage, _tor(0.12, 0.18, 28), rim, Vector3(rx, 2.94, -4.84), Vector3(0.0, 0.0, PI * 0.5))
-		for k in range(3):
-			_rod(stage, Vector3(rx + float(k - 1) * 0.29, 2.8, -4.84),
-				Vector3(rx + float(k - 1) * 0.45, 2.04 + 0.11 * float(k % 2), -4.84), 0.021, rope)
-	# Warm barn-door lamps suspended over the wings.
-	var brass := _m(Color("#8f6a44"), 0.38, 0.56)
-	var lens := _m(Color("#ffd593"), 0.28, 0.12, 2.2)
-	for lx in [-6.5, -2.15, 2.15, 6.5]:
-		_rod(stage, Vector3(lx, 3.09, -4.87), Vector3(lx, 2.84, -4.78), 0.024, rope)
-		_mi(stage, _cyl(0.13, 0.225, 0.31, 32), brass, Vector3(lx, 2.69, -4.72), Vector3(0.33, 0.0, 0.0))
-		_mi(stage, _tor(0.152, 0.205, 28), rim, Vector3(lx, 2.545, -4.673), Vector3(PI * 0.5 + 0.33, 0.0, 0.0))
-		_mi(stage, _sph(0.153, 28), lens, Vector3(lx, 2.525, -4.668))
-		for f in range(4):
-			var fa := float(f) * PI * 0.5 + PI * 0.25
-			_mi(stage, _sph(0.042, 16), rim, Vector3(lx + cos(fa) * 0.16, 2.58, -4.68 + sin(fa) * 0.16))
-
-
-func _backdrop_inverted(ac: Color, ac2: Color, rim: Material) -> void:
-	# Act II — the auditorium has fallen upside down around hanging mirrors.
-	var violet_iron := _m(Color("#665ca0"), 0.4, 0.4)
-	var deep_glass := _m(Color("#574d8c").lerp(ac, 0.22), 0.2, 0.32, 0.32)
-	var curtain_blue := _m(Color("#211e45"), 0.72, 0.06)
-	for cx in [-6.15, 0.0, 6.15]:
-		_mi(stage, _cyl(1.03, 1.03, 0.08, 64), deep_glass, Vector3(cx, 2.03, -5.19),
-			Vector3(PI * 0.5, 0.0, 0.0), Vector3(1.0, 1.0, 1.26))
-		_mi(stage, _tor(0.995, 1.13, 64), rim, Vector3(cx, 2.03, -5.09), Vector3(PI * 0.5, 0.0, 0.0),
-			Vector3(1.0, 1.0, 1.26))
-		_mi(stage, _tor(0.76, 0.795, 56), violet_iron, Vector3(cx, 2.03, -5.08), Vector3(PI * 0.5, 0.0, 0.0),
-			Vector3(1.0, 1.0, 1.26))
-		_mi(stage, _box(Vector3(0.052, 1.95, 0.05)), violet_iron, Vector3(cx, 2.03, -5.095))
-		_mi(stage, _box(Vector3(1.95, 0.052, 0.05)), violet_iron, Vector3(cx, 2.03, -5.09))
-		for i in range(12):
-			var a := TAU * float(i) / 12.0
-			_mi(stage, _sph(0.036, 16), rim, Vector3(cx + cos(a) * 1.06, 2.03 + sin(a) * 1.34, -5.03))
-		for a in [0.3, 1.05, 2.1, 2.75]:
-			_mi(stage, _sph(0.034 + 0.021 * float(int(a * 10.0) % 2), 16), rim,
-				Vector3(cx + cos(a) * 0.55, 2.03 + sin(a) * 0.93, -5.055))
-	# Hanging chandeliers in the gaps between the mirrors.
-	var candle := _m(Color("#dcd0ff"), 0.28, 0.08, 1.7)
-	for sx in [-4.28, 4.28]:
-		_rod(stage, Vector3(sx, 3.12, -4.83), Vector3(sx, 2.81, -4.61), 0.022, rim)
-		_mi(stage, _tor(0.34, 0.425, 40), rim, Vector3(sx, 2.77, -4.6), Vector3.ZERO, Vector3(1.0, 0.42, 1.0))
-		_mi(stage, _tor(0.17, 0.205, 32), violet_iron, Vector3(sx, 2.64, -4.6))
-		for i in range(6):
-			var ca := TAU * float(i) / 6.0 + 0.26
-			_mi(stage, _sph(0.073, 24), candle, Vector3(sx + cos(ca) * 0.38, 2.75, -4.6 + sin(ca) * 0.38))
-			_mi(stage, _cyl(0.0, 0.038, 0.18, 16), candle, Vector3(sx + cos(ca) * 0.38, 2.63, -4.6 + sin(ca) * 0.38))
-		_mi(stage, _sph(0.11, 24), rim, Vector3(sx, 2.57, -4.6))
-	# Audience chairs dangling from their feet on both sides.
-	var chair := _m(Color("#433b79"), 0.58, 0.18)
-	var chair_soft := _m(Color("#695c9f"), 0.7, 0.08)
-	for i in range(4):
-		var sx: float = [-8.55, -3.33, 3.33, 8.55][i]
-		var cc := cx_form(sx)
-		var tilt: float = -0.17 if i % 2 == 0 else 0.155
-		_rod(stage, Vector3(sx, 3.11, -4.85), cc, 0.035, violet_iron)
-		_mi(stage, _sph(0.31, 32), chair, cc + Vector3(0.0, -0.46, -0.025), Vector3(0.0, 0.0, PI + tilt), Vector3(0.94, 1.06, 0.25))
-		_mi(stage, _tor(0.14, 0.198, 32), rim, cc + Vector3(0.0, -0.46, 0.055), Vector3(PI * 0.5, 0.0, 0.0), Vector3(1.0, 1.16, 0.25))
-		_mi(stage, _sph(0.295, 32), chair_soft, cc + Vector3(0.0, -0.18, 0.035), Vector3(0.0, 0.0, PI + tilt), Vector3(1.08, 0.32, 0.62))
-		for side in [-1.0, 1.0]:
-			_rod(stage, cc + Vector3(side * 0.235, -0.09, -0.15), Vector3(sx + side * 0.29 + tilt * 0.26, 2.17, -4.70), 0.035, chair)
-			_rod(stage, cc + Vector3(side * 0.235, -0.09, 0.15), Vector3(sx + side * 0.29 + tilt * 0.26, 2.17, -4.53), 0.035, chair)
-		var rail := _m(Color("#986246"), 0.5, 0.25)
-		_mi(stage, _cyl(0.42, 0.5, 0.22, 32), rail, Vector3(sx, 1.82, -4.8), Vector3(0.0, 0.0, tilt))
-		_mi(stage, _tor(0.29, 0.35, 32), rim, Vector3(sx, 1.82, -4.81), Vector3(PI * 0.5, 0.0, 0.0), Vector3(1.0, 0.5, 1.0))
-	# A pair of tattered side curtains, kept in indigo so the act reads cool.
-	for sx in [-1.0, 1.0]:
-		_mi(stage, _cyl(0.52, 1.1, 3.6, 32), curtain_blue, Vector3(sx * 10.2, 1.24, -4.58),
-			Vector3(0.0, 0.0, sx * 0.12), Vector3(1.0, 1.0, 0.45))
-		_rod(stage, Vector3(sx * 9.4, 0.03, -4.48), Vector3(sx * 9.33, 2.78, -4.48), 0.025, rim)
-
-
-func cx_form(sx: float) -> Vector3:
-	return Vector3(sx, 2.73, -4.75)
-
-
-func _backdrop_clocktower(ac: Color, ac2: Color, rim: Material) -> void:
-	# Act III — the last clock tower: a silent dial between two huge works.
-	var bronze := _m(Color("#b88c52"), 0.36, 0.68)
-	var bronze_dark := _m(Color("#66553d"), 0.5, 0.48)
-	var teal := _m(Color("#286460").lerp(ac, 0.18), 0.46, 0.34)
-	var glow := _m(Color("#79caba"), 0.3, 0.22, 0.38)
-	var dial := _m(Color("#cbbd98").lerp(Color("#0a1419"), 0.2), 0.58, 0.12)
-	var cy := 2.08
-	_mi(stage, _cyl(1.48, 1.48, 0.15, 64), bronze_dark, Vector3(0.0, cy, -5.15), Vector3(PI * 0.5, 0.0, 0.0))
-	_mi(stage, _cyl(1.28, 1.28, 0.1, 64), dial, Vector3(0.0, cy, -5.055), Vector3(PI * 0.5, 0.0, 0.0))
-	_mi(stage, _tor(1.275, 1.44, 64), bronze, Vector3(0.0, cy, -4.99), Vector3(PI * 0.5, 0.0, 0.0))
-	_mi(stage, _tor(0.86, 0.90, 56), glow, Vector3(0.0, cy, -4.96), Vector3(PI * 0.5, 0.0, 0.0))
-	_mi(stage, _tor(0.56, 0.59, 48), bronze_dark, Vector3(0.0, cy, -4.955), Vector3(PI * 0.5, 0.0, 0.0))
-	for i in range(12):
-		var a := TAU * float(i) / 12.0
-		var major := i % 3 == 0
-		_mi(stage, _box(Vector3(0.07 if major else 0.04, 0.24 if major else 0.12, 0.035)), bronze_dark,
-			Vector3(sin(a) * 1.01, cy + cos(a) * 1.01, -4.93), Vector3(0.0, 0.0, -a))
-	for i in range(16):
-		var a := TAU * float(i) / 16.0 + 0.1
-		_mi(stage, _sph(0.029, 14), rim, Vector3(cos(a) * 1.385, cy + sin(a) * 1.385, -4.965))
-	# Hands set a few minutes before midnight.
-	_mi(stage, _box(Vector3(0.072, 0.88, 0.052)), bronze_dark, Vector3(0.19, cy + 0.27, -4.90), Vector3(0.0, 0.0, -0.48))
-	_mi(stage, _sph(0.12, 28), bronze, Vector3(0.0, cy, -4.865))
-	_mi(stage, _sph(0.07, 20), glow, Vector3(0.0, cy, -4.79))
-	for si in [-1.0, 1.0]:
-		_clockwork_gear(si * 6.45, 2.06, 1.42, 16, teal if si < 0 else bronze_dark, bronze if si < 0 else teal)
-		_mi(stage, _sph(0.2, 28), bronze if si < 0 else bronze_dark, Vector3(si * 6.45, 2.06, -4.97))
-		_mi(stage, _sph(0.095, 20), glow, Vector3(si * 6.45, 2.06, -4.85))
-	# A pendulum caught mid-swing.
-	_rod(stage, Vector3(3.24, 3.1, -4.78), Vector3(2.92, 1.56, -4.78), 0.055, bronze)
-	_mi(stage, _tor(0.24, 0.34, 40), bronze, Vector3(2.92, 1.37, -4.74), Vector3(PI * 0.5, 0.0, 0.0))
-	_mi(stage, _sph(0.20, 32), teal, Vector3(2.92, 1.37, -4.73), Vector3.ZERO, Vector3(1.0, 1.0, 0.35))
-	_mi(stage, _sph(0.085, 20), glow, Vector3(2.89, 1.41, -4.665))
-	_mi(stage, _cyl(0.08, 0.12, 0.22, 24), bronze, Vector3(3.24, 3.1, -4.78), Vector3(0.0, 0.0, 0.14))
-
-
-func _clockwork_gear(cx: float, cy: float, radius: float, teeth: int, metal: Material, trim: Material) -> void:
-	_mi(stage, _tor(radius * 0.76, radius * 0.92, 64), metal, Vector3(cx, cy, -5.1), Vector3(PI * 0.5, 0.0, 0.0))
-	_mi(stage, _tor(radius * 0.42, radius * 0.48, 48), trim, Vector3(cx, cy, -5.07), Vector3(PI * 0.5, 0.0, 0.0))
-	_mi(stage, _cyl(radius * 0.22, radius * 0.22, 0.12, 32), trim, Vector3(cx, cy, -5.09), Vector3(PI * 0.5, 0.0, 0.0))
-	for k in range(teeth):
-		var a := TAU * float(k) / float(teeth)
-		_mi(stage, _box(Vector3(radius * 0.18, radius * 0.21, 0.13)), metal,
-			Vector3(cx + sin(a) * radius * 0.99, cy + cos(a) * radius * 0.99, -5.09), Vector3(0.0, 0.0, -a))
-	for k in range(8):
-		var a := TAU * float(k) / 8.0
-		_rod(stage, Vector3(cx, cy, -5.12), Vector3(cx + sin(a) * radius * 0.82, cy + cos(a) * radius * 0.82, -5.12), 0.045, trim)
-
-
-# ---------- miniature performers ----------
 func _build_player(ci: int) -> Node3D:
 	var root := Node3D.new()
 	var r := _rig(root)
@@ -796,6 +1044,9 @@ func _build_player(ci: int) -> Node3D:
 			_populate_feiling(r)
 		_:
 			_populate_huike(r)
+	# Player rigs are also rigidly posed by the Rig root; sharing the enemy
+	# material bake removes hundreds of draw calls from every combat frame.
+	_merge_enemy_rig_meshes(r)
 	return root
 
 
@@ -1973,6 +2224,10 @@ func _build_enemy(e: Dictionary) -> Node3D:
 	if e.is_boss:
 		# `model` is the cosmetic key; `pattern` stays the old AI template.
 		match String(e.get("model", e.pattern)):
+			"forge_foreman":
+				FORGE_ART.pop_forge_foreman(self, r, col)
+			"furnace_sovereign":
+				FORGE_ART.pop_furnace_sovereign(self, r, col)
 			"blind_piper":
 				NIGHT_ART.pop_blind_piper(self, r, col)
 			"drowned_diva":
@@ -2001,6 +2256,16 @@ func _build_enemy(e: Dictionary) -> Node3D:
 		# Old nights now also carry species, so dispatch cosmetics on species
 		# first and use the behavior template only as a backwards-compatible fallback.
 		match String(e.get("species", e.kind)):
+			"slag_runner":
+				FORGE_ART.pop_slag_runner(self, r, col)
+			"rivet_sentry":
+				FORGE_ART.pop_rivet_sentry(self, r, col)
+			"crucible_crab":
+				FORGE_ART.pop_crucible_crab(self, r, col)
+			"bellows_warden":
+				FORGE_ART.pop_bellows_warden(self, r, col)
+			"anvil_duelist":
+				FORGE_ART.pop_anvil_duelist(self, r, col)
 			"heckler":
 				_pop_heckler(r, col)
 			"puppet":
@@ -2081,7 +2346,130 @@ func _build_enemy(e: Dictionary) -> Node3D:
 						_pop_dancer(r, col)
 					_:
 						_pop_usher(r, col)
+	# Enemy art was authored at different local sizes. Collision radii remain
+	# gameplay data, while the visual root is normalised to a readable stage
+	# height so a Slag Runner and a Wisteria Maid share the same presence.
+	_merge_enemy_rig_meshes(r)
+	root.set_meta("visual_scale", _enemy_visual_scale(root, e))
 	return root
+
+
+func _collect_rig_meshes(node: Node3D, parent_xf: Transform3D, out: Array) -> void:
+	for child in node.get_children():
+		if child is MeshInstance3D:
+			var mi := child as MeshInstance3D
+			if mi.mesh != null:
+				var xf: Transform3D = parent_xf * mi.transform
+				out.append({"mesh": mi.mesh, "xf": xf, "mat": mi.material_override, "shadow": mi.cast_shadow})
+		elif child is Node3D:
+			_collect_rig_meshes(child as Node3D, parent_xf * (child as Node3D).transform, out)
+
+
+func _merge_enemy_rig_meshes(rig: Node3D) -> void:
+	# Enemy rigs are rigidly posed as one stage miniature; only the Rig root is
+	# animated. Baking the dozen-to-hundreds of ornament MeshInstances by shared
+	# material turns each actor into a handful of draw calls while preserving the
+	# exact silhouette, colours and specular response.
+	var parts: Array = []
+	_collect_rig_meshes(rig, Transform3D.IDENTITY, parts)
+	if parts.size() <= 1:
+		return
+	var groups: Dictionary = {}
+	for part in parts:
+		var mat: Material = part.mat
+		var key: int = mat.get_instance_id() if mat != null else 0
+		if not groups.has(key):
+			groups[key] = {"mat": mat, "parts": [], "shadow": false}
+		var group: Dictionary = groups[key]
+		group.parts.append(part)
+		if int(part.shadow) != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
+			group.shadow = true
+	var baked: Array = []
+	for group in groups.values():
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for part in group.parts:
+			var mesh: Mesh = part.mesh
+			for surf_i in range(mesh.get_surface_count()):
+				st.append_from(mesh, surf_i, part.xf)
+		var merged: ArrayMesh = st.commit()
+		if merged == null:
+			return
+		baked.append({"mesh": merged, "mat": group.mat, "shadow": bool(group.shadow)})
+	# Only replace the originals after every material group committed cleanly.
+	for child in rig.get_children():
+		rig.remove_child(child)
+		child.free()
+	for idx in range(baked.size()):
+		var item: Dictionary = baked[idx]
+		var mi := MeshInstance3D.new()
+		mi.name = "Baked_%d" % idx
+		mi.mesh = item.mesh
+		mi.material_override = item.mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if bool(item.shadow) else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		rig.add_child(mi)
+
+
+func _visual_bounds_parts(node: Node, parent_xf: Transform3D, acc: Array) -> void:
+	for child in node.get_children():
+		var child_xf: Transform3D = parent_xf
+		if child is Node3D:
+			child_xf = parent_xf * (child as Node3D).transform
+		if child is MeshInstance3D:
+			var mi := child as MeshInstance3D
+			if mi.mesh != null:
+				var box: AABB = mi.mesh.get_aabb()
+				for corner_i in range(8):
+					var p := child_xf * box.get_endpoint(corner_i)
+					acc.append(p)
+		_visual_bounds_parts(child, child_xf, acc)
+
+
+func _enemy_visual_scale(root: Node3D, e: Dictionary) -> float:
+	# Measure the actual rig once, then bring only undersized source art up to
+	# its species-specific readable band. This is deliberately not one uniform
+	# height: runners stay slight, duelists stand taller, and the low furnace
+	# crab is constrained by footprint so it reads as a bug instead of a giant.
+	var pts: Array = []
+	_visual_bounds_parts(root, Transform3D.IDENTITY, pts)
+	var lo := Vector3(INF, INF, INF)
+	var hi := Vector3(-INF, -INF, -INF)
+	for p in pts:
+		var pv: Vector3 = p
+		lo = Vector3(minf(lo.x, pv.x), minf(lo.y, pv.y), minf(lo.z, pv.z))
+		hi = Vector3(maxf(hi.x, pv.x), maxf(hi.y, pv.y), maxf(hi.z, pv.z))
+	var raw_height: float = maxf(hi.y - lo.y, 0.2)
+	var raw_footprint: float = maxf(hi.x - lo.x, hi.z - lo.z)
+	var target_height: float = 1.30
+	var max_footprint: float = INF
+	if bool(e.get("is_boss", false)):
+		if bool(e.get("boss_mini", false)):
+			target_height = 2.42
+		else:
+			target_height = 3.08
+	else:
+		match String(e.get("species", e.kind)):
+			"crucible_crab":
+				target_height = 0.78
+				max_footprint = 1.15
+			"bellows_warden":
+				target_height = 1.42
+			"anvil_duelist":
+				target_height = 1.52
+			"slag_runner":
+				target_height = 1.20
+			"rivet_sentry":
+				target_height = 1.34
+			_:
+				target_height = clampf(1.20 + maxf(0.0, float(e.radius) - 16.0) * 0.028, 1.20, 1.52)
+	var by_height: float = target_height / raw_height
+	var result: float = by_height
+	if max_footprint < INF:
+		result = minf(by_height, max_footprint / maxf(raw_footprint, 0.2))
+	# World-space height of the actual sculpted crown, used to anchor the boss
+	# crown/name tag exactly to the moving rig instead of a fixed screen offset.
+	root.set_meta("visual_top", hi.y * result)
+	return result
 
 
 func _pop_heckler(r: Node3D, col: Color) -> void:
@@ -2364,7 +2752,13 @@ func _process(_delta: float) -> void:
 		_rebuild_stage(int(game.night_i))
 	if hazard_room != int(game.room_i):
 		_build_stage_hazards()
+	if is_instance_valid(dressing_root):
+		dressing_root.visible = not bool(game.room_active) and not bool(game.pending_clear_reward)
 	_animate_stage_hazards()
+	_sync_ultimate_lava()
+	_sync_split_choir_3d()
+	_sync_diva_current_3d()
+	_sync_temple_bell_3d()
 	_sync_night_dressing()
 	# One unbroken tabletop: rooms and their real connecting corridors are all
 	# fixed in the same world. No backdrop is attached to the camera.
@@ -2490,7 +2884,8 @@ func _sync_player() -> void:
 		if is_instance_valid(player_view):
 			player_view.queue_free()
 			player_view = null
-			player_art = -1
+		player_rig = null
+		player_art = -1
 		guard_orbit = null
 		guard_shields.clear()
 		guard_burst = false
@@ -2505,6 +2900,7 @@ func _sync_player() -> void:
 		player_art = ci
 		player_view = _build_player(ci)
 		actors.add_child(player_view)
+		player_rig = player_view.get_node("Rig") as Node3D
 		guard_orbit = null
 		guard_shields.clear()
 		guard_burst = false
@@ -2522,7 +2918,10 @@ func _sync_player() -> void:
 	player_view.position = w3(p.pos)
 	player_view.rotation.y = PI * 0.5 - facing.angle()
 	var walk := float(p.get("walk_t", 0.0))
-	var rig := player_view.get_node("Rig") as Node3D
+	var rig := player_rig
+	if rig == null:
+		player_rig = player_view.get_node("Rig") as Node3D
+		rig = player_rig
 	# Pose stays perfectly still while standing; the step bob only runs while
 	# the actor is actually moving (the log walk clock stops at rest).
 	var stepping := bool(p.get("moving", false)) and float(p.get("dash_t", 0.0)) <= 0.0
@@ -2764,7 +3163,9 @@ func _sync_enemy_pose(e: Dictionary, rig: Node3D, base: float, sim: float, uid: 
 
 func _make_aura(parent: Node3D, inner: float, outer: float) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
-	mi.mesh = _tor(inner, outer, 48)
+	if aura_mesh == null:
+		aura_mesh = _tor(inner, outer, 48)
+	mi.mesh = aura_mesh
 	var m := StandardMaterial3D.new()
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -2785,7 +3186,9 @@ func _make_shield_orb(parent: Node3D) -> Node3D:
 	parent.add_child(pivot)
 	var shell := MeshInstance3D.new()
 	shell.name = "Shell"
-	shell.mesh = _sph(1.0, 20)
+	if shield_shell_mesh == null:
+		shield_shell_mesh = _sph(1.0, 20)
+	shell.mesh = shield_shell_mesh
 	var sm := StandardMaterial3D.new()
 	sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	sm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -2797,7 +3200,9 @@ func _make_shield_orb(parent: Node3D) -> Node3D:
 	pivot.add_child(shell)
 	var net := MeshInstance3D.new()
 	net.name = "PaperNet"
-	net.mesh = _make_paper_lattice()
+	if paper_lattice_mesh == null:
+		paper_lattice_mesh = _make_paper_lattice()
+	net.mesh = paper_lattice_mesh
 	var nm := StandardMaterial3D.new()
 	nm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	nm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -2855,32 +3260,36 @@ func _sync_shield_orb(orb: Node3D, e: Dictionary, sim: float, uid: int) -> void:
 func _sync_enemies() -> void:
 	if not is_instance_valid(actors):
 		return
-	var alive := {}
+	enemy_alive.clear()
 	var sim := float(game.anim_time)
 	for e in game.enemies:
 		var uid := int(e.uid)
-		alive[uid] = true
+		enemy_alive[uid] = true
 		var v = enemy_views.get(uid)
 		var art_key := ("boss:" + String(e.get("model", e.pattern))) if bool(e.is_boss) else ("mob:" + String(e.get("species", e.kind)))
 		if v == null or String(v.get("art", "")) != art_key:
 			if v != null:
 				v.root.queue_free()
-				v.aura.queue_free()
-				v.shield.queue_free()
+				if v.aura != null:
+					(v.aura as Node3D).queue_free()
+				if v.shield != null:
+					(v.shield as Node3D).queue_free()
 			var root := _build_enemy(e)
 			actors.add_child(root)
 			v = {
 				"root": root,
-				"base": float(e.radius) * SCALE,
+				"rig": root.get_node("Rig") as Node3D,
+				"art": art_key,
+				"base": float(root.get_meta("visual_scale", float(e.radius) * SCALE)),
 				"kind": String(e.kind),
 				"pattern": String(e.pattern),
-				"art": art_key,
-				"aura": _make_aura(actors, 0.92, 1.03),
-				"shield": _make_shield_orb(actors),
+				"aura": null,
+				"shield": null,
 			}
 			enemy_views[uid] = v
 		var root: Node3D = v.root
 		var air_h := float(e.get("air_h", 0.0))
+		root.visible = not bool(e.get("hidden", false))
 		root.position = w3(e.pos, air_h)
 		var dir: Vector2 = e.dir
 		if dir.length_squared() < 0.01:
@@ -2891,7 +3300,7 @@ func _sync_enemies() -> void:
 		if not e.is_boss:
 			pulse *= 1.1
 		var bob_world := 0.0
-		var rig := root.get_node("Rig") as Node3D
+		var rig: Node3D = v.rig
 		rig.rotation = Vector3.ZERO
 		rig.position = Vector3.ZERO
 		var st := float(e.get("spawn_t", 0.0))
@@ -2909,6 +3318,13 @@ func _sync_enemies() -> void:
 				pulse *= 1.0 + 0.03 * sin(sim * 3.4)
 			elif String(e.pattern) == "finale":
 				rig.rotation.y = sin(sim * 0.9) * 0.12
+			elif String(e.pattern) in ["forge_mini", "forge_boss"]:
+				var forge_mode: int = int(e.get("mode", 0))
+				var forge_wind: float = clampf(1.0 - float(e.get("mode_t", 0.0)) / maxf(float(e.get("forge_mode_max", 0.78)), 0.01), 0.0, 1.0) if forge_mode == 1 else 0.0
+				if forge_mode in [2, 5]:
+					pulse *= 1.055
+				elif forge_wind > 0.0:
+					pulse *= 1.0 + 0.025 * forge_wind
 		else:
 			bob_world = absf(sin(sim * 5.0 + float(uid) * 1.9)) * 0.028
 			rig.rotation.z = sin(sim * 5.0 + float(uid) * 1.9) * 0.045
@@ -2935,13 +3351,38 @@ func _sync_enemies() -> void:
 				rig.scale = Vector3(0.88, 1.12, 0.88)
 			else:
 				rig.scale = Vector3(1.04, 0.90 + 0.025 * sin(sim * 4.0 + float(uid)), 1.02)
+		elif bool(e.get("is_boss", false)) and String(e.get("pattern", "")) in ["forge_mini", "forge_boss"] and not e.dead:
+			# Readable anticipation / commit / recovery poses on the actual rig.
+			var fmode: int = int(e.get("mode", 0))
+			if fmode in [1, 4, 6, 7]:
+				var timer_span: float = maxf(float(e.get("forge_mode_max", 0.60)), 0.05)
+				var wind: float = 1.0 - clampf(float(e.get("mode_t", 0.0)) / timer_span, 0.0, 1.0)
+				# Wind-up gathers, then drops toward the floor: an anticipation
+				# silhouette that is distinct from the following attack frame.
+				rig.scale = Vector3(1.0 + 0.07 * wind, 1.0 - 0.15 * wind, 1.0 + 0.08 * wind)
+				rig.rotation.z = sin(sim * 24.0) * 0.018 * wind
+			elif fmode in [2, 5]:
+				rig.scale = Vector3(0.90, 1.12, 0.90)
+				rig.rotation.z = -0.16 if fmode == 2 else 0.12
+			elif fmode == 3:
+				var tired: float = 0.5 + 0.5 * sin(sim * 5.0 + float(uid))
+				rig.scale = Vector3(1.04, 0.91 - 0.025 * tired, 1.03)
+				rig.rotation.z = 0.06 * sin(sim * 2.4 + float(uid))
+			else:
+				rig.scale = Vector3.ONE
 		else:
 			rig.scale = Vector3.ONE
 		rig.position.y = bob_world / maxf(float(v.base), 0.01)
 		# 贴在地面上的危险圈：告诉玩家"现在不能站这里"。
 		var aura: MeshInstance3D = v.aura
-		aura.visible = false
-		_sync_shield_orb(v.shield, e, sim, uid)
+		if aura != null:
+			aura.visible = false
+		if not e.dead and st <= 0.0 and float(e.get("paper_shield", 0.0)) > 0.0:
+			if v.shield == null:
+				v.shield = _make_shield_orb(actors)
+			_sync_shield_orb(v.shield, e, sim, uid)
+		elif v.shield != null:
+			(v.shield as Node3D).visible = false
 		if not e.dead and st <= 0.0:
 			var kind_s := String(e.kind)
 			var ai_s := String(e.ai)
@@ -2977,18 +3418,26 @@ func _sync_enemies() -> void:
 				warn_col = Color("#ffe19a")
 				warn_alpha = 0.80 + 0.12 * sin(sim * 7.0 + float(uid))
 			if warn_r > 0.0:
+				if aura == null:
+					aura = _make_aura(actors, 0.92, 1.03)
+					v.aura = aura
 				aura.visible = true
 				aura.position = w3(warn_pos, 0.045)
 				var aw := warn_r * SCALE
 				aura.scale = Vector3(aw, 0.22, aw)
 				(aura.material_override as StandardMaterial3D).albedo_color = Color(warn_col.r, warn_col.g, warn_col.b, clampf(warn_alpha, 0.28, 0.94))
-	for uid in enemy_views.keys():
-		if not alive.has(uid):
-			var old = enemy_views[uid]
-			old.root.queue_free()
-			old.aura.queue_free()
-			old.shield.queue_free()
-			enemy_views.erase(uid)
+	enemy_stale.clear()
+	for uid in enemy_views:
+		if not enemy_alive.has(uid):
+			enemy_stale.append(uid)
+	for uid in enemy_stale:
+		var old: Dictionary = enemy_views[uid]
+		old.root.queue_free()
+		if old.aura != null:
+			(old.aura as Node3D).queue_free()
+		if old.shield != null:
+			(old.shield as Node3D).queue_free()
+		enemy_views.erase(uid)
 
 
 var p_mesh: SphereMesh
@@ -3596,13 +4045,31 @@ func _rebuild_stage(fi: int) -> void:
 	var seal_mat := _m(ac.lerp(ac2, 0.45).darkened(0.23), 0.54, 0.28)
 	var tiles_a: Array = []
 	var tiles_b: Array = []
+	var foundry_inlays: Array = []
+	var foundry_rings: Array = []
+	var room_bases: Array = []
+	var rim_xforms: Array = []
+	var rim_zforms: Array = []
+	var room_seals: Array = []
 	var basis := Basis.IDENTITY
 	for idx in range(game.floor_map.size()):
 		var rr: Rect2 = game._room_rect(idx)
 		var cc: Vector3 = w3(rr.get_center(), 0.0)
-		_mi(floor_root, base_mesh, deck_mat, Vector3(cc.x, -0.105, cc.z))
+		room_bases.append(Transform3D(basis, Vector3(cc.x, -0.105, cc.z)))
+		# Molten tiles genuinely replace the source tile mesh. Skipping these
+		# cells lets the lava slab sit in a shallow well inside its cooled bevel
+		# instead of pasting a brighter quad on top of an intact floor tile.
+		var lava_cells: Dictionary = {}
+		for field in game.room_lava.get(idx, []):
+			for tile in field.get("tiles", []):
+				var tc: Vector2 = (tile as Rect2).get_center()
+				var lc: int = int(floor((tc.x - rr.position.x) / (rr.size.x / 7.0)))
+				var lr_idx: int = int(floor((tc.y - rr.position.y) / (rr.size.y / 7.0)))
+				lava_cells[lr_idx * 7 + lc] = true
 		for r in range(rows):
 			for c in range(cols):
+				if lava_cells.has(r * 7 + c):
+					continue
 				var cx: float = cc.x - rw * 0.5 + (float(c) + 0.5) * tile_w
 				var cz: float = cc.z - rh * 0.5 + (float(r) + 0.5) * tile_d
 				var at := Transform3D(basis, Vector3(cx, -0.0175, cz))
@@ -3611,38 +4078,57 @@ func _rebuild_stage(fi: int) -> void:
 				else:
 					tiles_b.append(at)
 		for sx in [-1.0, 1.0]:
-			_mi(floor_root, _box(Vector3(0.11, 0.16, rh + 0.12)), rim,
-				Vector3(cc.x + sx * (rw * 0.5 + 0.035), -0.015, cc.z))
+			rim_xforms.append(Transform3D(basis, Vector3(cc.x + sx * (rw * 0.5 + 0.035), -0.015, cc.z)))
 		for sz in [-1.0, 1.0]:
-			_mi(floor_root, _box(Vector3(rw + 0.12, 0.16, 0.11)), rim,
-				Vector3(cc.x, -0.015, cc.z + sz * (rh * 0.5 + 0.035)))
-		var seal := _mi(floor_root, _tor(0.56, 0.592, 44), seal_mat, Vector3(cc.x, 0.012, cc.z),
-			Vector3.ZERO, Vector3(1.0, 0.08, 1.0))
-		seal.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			rim_zforms.append(Transform3D(basis, Vector3(cc.x, -0.015, cc.z + sz * (rh * 0.5 + 0.035))))
+		room_seals.append(Transform3D(Basis.IDENTITY.scaled(Vector3(1.0, 0.08, 1.0)), Vector3(cc.x, 0.012, cc.z)))
+		if fi == 6:
+			# Inlaid copper rivet rows and the foundry's double crucible seal.
+			for side in [-1.0, 1.0]:
+				for k in range(17):
+					var x: float = cc.x - rw * 0.5 + 0.4 + float(k) * (rw - 0.8) / 16.0
+					foundry_inlays.append(Transform3D(Basis.IDENTITY, Vector3(x, 0.007, cc.z + side * (rh * 0.5 - 0.22))))
+				for k in range(13):
+					var z: float = cc.z - rh * 0.5 + 0.4 + float(k) * (rh - 0.8) / 12.0
+					foundry_inlays.append(Transform3D(Basis.IDENTITY, Vector3(cc.x + side * (rw * 0.5 - 0.22), 0.007, z)))
+			foundry_rings.append(Transform3D(Basis.IDENTITY.scaled(Vector3(1.0, 0.08, 1.0)), Vector3(cc.x, 0.012, cc.z)))
 	_tile_batch(tile_a, mat_a, tiles_a)
 	_tile_batch(tile_b, mat_b, tiles_b)
+	_tile_batch(base_mesh, deck_mat, room_bases)
+	_tile_batch(_box(Vector3(0.11, 0.16, rh + 0.12)), rim, rim_xforms)
+	_tile_batch(_box(Vector3(rw + 0.12, 0.16, 0.11)), rim, rim_zforms)
+	_tile_batch(_tor(0.56, 0.592, 44), seal_mat, room_seals)
+	if fi == 6:
+		_tile_batch(_cyl(0.065, 0.065, 0.015, 12), seal_mat, foundry_inlays)
+		_tile_batch(_tor(0.84, 0.88, 36), seal_mat, foundry_rings)
 
 	# Short enclosed passages. A corridor is the same width on every edge, laid
 	# over the brass lip so walking between rooms never cuts to another render.
 	var corridor_mat := _m(f.floor_b.darkened(0.2).lerp(ac, 0.12), 0.7, 0.08)
 	var corridor_edge := _m(rim.albedo_color.darkened(0.12), 0.42, 0.55)
 	var corridor_runner := _m(ac2.darkened(0.37).lerp(ac, 0.2), 0.7, 0.1)
+	var cor_slabs: Array = []
+	var cor_edges: Array = []
+	var cor_runners: Array = []
+	var cor_len: float = 360.0 * SCALE
+	var cor_width: float = 180.0 * SCALE
+	var cor_rot: Basis = Basis(Vector3.UP, PI * 0.5)
 	for co in game.floor_corridors:
 		var cr: Rect2 = co.rect
-		var cw: float = cr.size.x * SCALE
-		var cd: float = cr.size.y * SCALE
 		var c3: Vector3 = w3(cr.get_center(), 0.0)
-		_mi(floor_root, _box(Vector3(cw + 0.012, 0.052, cd + 0.012)), corridor_mat, Vector3(c3.x, -0.018, c3.z))
 		if cr.size.x >= cr.size.y:
 			for sz in [-1.0, 1.0]:
-				_mi(floor_root, _box(Vector3(cw, 0.058, 0.07)), corridor_edge,
-					Vector3(c3.x, 0.008, c3.z + sz * (cd * 0.5 - 0.055)))
-			_mi(floor_root, _box(Vector3(cw, 0.06, 0.22)), corridor_runner, Vector3(c3.x, 0.006, c3.z))
+				cor_edges.append(Transform3D(basis, Vector3(c3.x, 0.008, c3.z + sz * (cor_width * 0.5 - 0.055))))
+			cor_slabs.append(Transform3D(basis, Vector3(c3.x, -0.018, c3.z)))
+			cor_runners.append(Transform3D(basis, Vector3(c3.x, 0.006, c3.z)))
 		else:
 			for sx in [-1.0, 1.0]:
-				_mi(floor_root, _box(Vector3(0.07, 0.058, cd)), corridor_edge,
-					Vector3(c3.x + sx * (cw * 0.5 - 0.055), 0.008, c3.z))
-			_mi(floor_root, _box(Vector3(0.22, 0.06, cd)), corridor_runner, Vector3(c3.x, 0.006, c3.z))
+				cor_edges.append(Transform3D(cor_rot, Vector3(c3.x + sx * (cor_width * 0.5 - 0.055), 0.008, c3.z)))
+			cor_slabs.append(Transform3D(cor_rot, Vector3(c3.x, -0.018, c3.z)))
+			cor_runners.append(Transform3D(cor_rot, Vector3(c3.x, 0.006, c3.z)))
+	_tile_batch(_box(Vector3(cor_len + 0.012, 0.052, cor_width + 0.012)), corridor_mat, cor_slabs)
+	_tile_batch(_box(Vector3(cor_len, 0.058, 0.07)), corridor_edge, cor_edges)
+	_tile_batch(_box(Vector3(cor_len, 0.06, 0.22)), corridor_runner, cor_runners)
 	_drop_floor_shadows()
 
 
@@ -4825,6 +5311,37 @@ func _build_night_vista(fi: int, room: int) -> void:
 				var bub := _ns(v, Vector3(root_x - sx * (0.6 + k * 0.52), 1.3 + k * 0.35, -4.3), Vector3(0.10 + k * 0.016, 0.10 + k * 0.016, 0.10 + k * 0.016), water)
 				_night_bob(bub, 1.3 + k * 0.35, 1.25 + k * 0.16, k * 1.7 + sx, 0.16)
 		_nb(v, Vector3(0, 0.11, -4.98), Vector3(18.8, 0.16, 0.5), dark)
+	elif fi == 6:
+		# A vaulted furnace, copper flues and suspended ingots form the opera's
+		# backstage skyline. The glow is confined to the scenery.
+		var brick := _m(Color("#54292a"), 0.62, 0.22)
+		var copper := _m(Color("#c17b4a"), 0.32, 0.64, 0.12)
+		var heat := _m(Color("#ff8a43"), 0.26, 0.16, 1.55)
+		_ns(v, Vector3(0, 1.74, -4.94), Vector3(1.65, 1.40, 0.21), brick)
+		_nt(v, Vector3(0, 1.74, -4.68), Vector3(1.48, 1.32, 0.28), copper)
+		_ns(v, Vector3(0, 1.74, -4.73), Vector3(1.22, 1.07, 0.12), heat)
+		for k in range(5):
+			var y: float = 1.06 + float(k) * 0.32
+			var half: float = sqrt(maxf(0.0, 1.08 * 1.08 - (y - 1.74) * (y - 1.74)))
+			_nb(v, Vector3(0, y, -4.53), Vector3(half * 2.0, 0.060, 0.09), dark)
+		for side in [-1.0, 1.0]:
+			_nc(v, Vector3(side * 2.0, 1.52, -4.89), Vector3(0.25, 3.0, 0.25), copper)
+			for k in range(5):
+				_nt(v, Vector3(side * 2.0, 0.33 + k * 0.60, -4.89),
+					Vector3(0.30, 0.08, 0.30), metal, Vector3.ZERO)
+			_nb(v, Vector3(side * 5.1, 0.27, -4.92), Vector3(4.5, 0.35, 0.62), brick)
+			for k in range(4):
+				var x: float = side * (3.1 + float(k) * 1.03)
+				var ingot := _nb(v, Vector3(x, 0.55 + (k % 2) * 0.12, -4.79),
+					Vector3(0.74, 0.21, 0.46), copper, Vector3(0, side * 0.12, 0))
+				_night_bob(ingot, ingot.position.y, 1.1, float(k), 0.015)
+			_nt(v, Vector3(side * 5.3, 1.86, -4.90), Vector3(0.73, 0.73, 0.24), copper)
+			_ns(v, Vector3(side * 5.3, 1.86, -4.77), Vector3(0.49, 0.49, 0.11), dark)
+			for k in range(4):
+				var a: float = float(k) * PI * 0.25
+				_nb(v, Vector3(side * 5.3, 1.86, -4.61), Vector3(0.05, 0.93, 0.07),
+					metal, Vector3(0, 0, a))
+		_nb(v, Vector3(0, 0.10, -4.98), Vector3(18.8, 0.16, 0.5), dark)
 	elif fi == 4:
 		# The Masquerade: a colossal porcelain domino mask under gilt plumes.
 		var porcelain := _m(Color("#f7e1c5"), 0.3, 0.14, 0.12)
@@ -4907,6 +5424,62 @@ func _clear_enemy_fx() -> void:
 		if is_instance_valid(v):
 			v.queue_free()
 	enemy_fx_views.clear()
+	for bucket in enemy_fx_pool.values():
+		for v in bucket:
+			if is_instance_valid(v):
+				v.queue_free()
+	enemy_fx_pool.clear()
+
+
+func _enemy_fx_pool_key(f: Dictionary) -> String:
+	# Geometry is baked per key so pooled nodes can be reused without rebuilding
+	# meshes during a fight. Tint is shared per encounter, and all transient
+	# timing (age/position/id) is refreshed every frame.
+	var shape := String(f.get("shape", ""))
+	var key := shape + "|" + String(f.get("look", ""))
+	match shape:
+		"sector":
+			key += "|%.3f|%.1f|%.1f|%s" % [float(f.get("half", 0.0)), float(f.get("r0", 0.0)), float(f.get("r1", 0.0)), "sweep" if f.has("sweep") else "hold"]
+		"cross":
+			key += "|%d|%.1f|%.1f" % [int(f.get("arms", 2)), float(f.get("length", 0.0)), float(f.get("halfwidth", 0.0))]
+		"ring_gap":
+			key += "|%.1f|%.1f|%s" % [float(f.get("r1", 0.0)), float(f.get("thick", 0.0)), "spin" if absf(float(f.get("spin", 0.0))) > 0.001 else "still"]
+		"spikes":
+			key += "|%.1f|%d" % [float(f.get("radius", 0.0)), int(f.get("points", []).size())]
+		_:
+			key += "|%.1f" % float(f.get("radius", 60.0))
+	return key
+
+
+func _acquire_enemy_fx_view(f: Dictionary) -> Node3D:
+	var key := _enemy_fx_pool_key(f)
+	var bucket: Array = enemy_fx_pool.get(key, [])
+	var v: Node3D = null
+	while not bucket.is_empty() and v == null:
+		v = bucket.pop_back() as Node3D
+	enemy_fx_pool[key] = bucket
+	if v == null:
+		v = _build_enemy_fx_view(f)
+		v.set_meta("fx_pool_key", key)
+	else:
+		v.visible = true
+	# Reused nodes are already parented. A fresh node joins the threat layer once.
+	if v.get_parent() == null:
+		enemy_fx_root.add_child(v)
+	return v
+
+
+func _release_enemy_fx_view(v: Node3D) -> void:
+	if not is_instance_valid(v):
+		return
+	v.visible = false
+	var key := String(v.get_meta("fx_pool_key", ""))
+	if key == "":
+		v.queue_free()
+		return
+	var bucket: Array = enemy_fx_pool.get(key, [])
+	bucket.append(v)
+	enemy_fx_pool[key] = bucket
 
 
 func _fx_mat(c: Color, alpha: float, energy: float = 1.2) -> StandardMaterial3D:
@@ -4959,6 +5532,57 @@ func _fx_wedge_mesh(r0: float, r1: float, half: float, thick: float = 0.07, step
 	return st.commit()
 
 
+func _fx_wedge_plane_mesh(r0: float, r1: float, half: float, steps: int = 0) -> ArrayMesh:
+	# Single-sided luminous fan for alpha-blended layers. The closed wedge mesh
+	# draws both its top and bottom caps; with transparent materials those caps
+	# overlap every triangle and leave visible radial striping. Attack fills stay
+	# clean by using this single top surface (rails and solid props still use the
+	# closed mesh when real thickness is needed).
+	if steps <= 0:
+		steps = clampi(int(ceil(half * 25.0)), 8, 80)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in range(steps):
+		var a0 := -half + 2.0 * half * float(i) / float(steps)
+		var a1 := -half + 2.0 * half * float(i + 1) / float(steps)
+		var d0 := Vector3(cos(a0), 0.0, sin(a0))
+		var d1 := Vector3(cos(a1), 0.0, sin(a1))
+		var i0 := d0 * r0
+		var i1 := d1 * r0
+		var o0 := d0 * r1
+		var o1 := d1 * r1
+		for tri in [[i0, o0, o1], [i0, o1, i1]]:
+			st.add_vertex(tri[0]); st.add_vertex(tri[1]); st.add_vertex(tri[2])
+	return st.commit()
+
+
+func _fx_lance_mesh(length: float, half_width: float, thick: float = 0.07) -> ArrayMesh:
+	# A pointed, faceted ground lance. Unlike the old rectangular box, its
+	# silhouette narrows at the grip, swells around the rune body and finishes
+	# in a sharp arrow tip, so the end of every line/cross arm reads instantly.
+	var hw := maxf(half_width * 0.88, 0.02)
+	var hh := thick * 0.5
+	var outline: Array[Vector2] = [
+		Vector2(0.0, -hw * 0.50), Vector2(length * 0.10, -hw),
+		Vector2(length * 0.78, -hw * 0.88), Vector2(length, 0.0),
+		Vector2(length * 0.78, hw * 0.88), Vector2(length * 0.10, hw),
+		Vector2(0.0, hw * 0.50),
+	]
+	var hub := Vector2(length * 0.40, 0.0)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in range(outline.size() - 1):
+		var a: Vector2 = outline[i]
+		var b: Vector2 = outline[i + 1]
+		# Top and bottom caps.
+		st.add_vertex(Vector3(hub.x, hh, hub.y)); st.add_vertex(Vector3(a.x, hh, a.y)); st.add_vertex(Vector3(b.x, hh, b.y))
+		st.add_vertex(Vector3(hub.x, -hh, hub.y)); st.add_vertex(Vector3(b.x, -hh, b.y)); st.add_vertex(Vector3(a.x, -hh, a.y))
+		# Beveled side wall around the tapered perimeter.
+		st.add_vertex(Vector3(a.x, hh, a.y)); st.add_vertex(Vector3(a.x, -hh, a.y)); st.add_vertex(Vector3(b.x, hh, b.y))
+		st.add_vertex(Vector3(b.x, hh, b.y)); st.add_vertex(Vector3(a.x, -hh, a.y)); st.add_vertex(Vector3(b.x, -hh, b.y))
+	return st.commit()
+
+
 func _build_enemy_fx_view(f: Dictionary) -> Node3D:
 	var root := Node3D.new()
 	root.name = "Threat_%d" % int(f.id)
@@ -4974,35 +5598,129 @@ func _build_enemy_fx_view(f: Dictionary) -> Node3D:
 		var half := float(f.half)
 		var r0 := float(f.r0) * SCALE
 		var r1 := maxf(float(f.r1) * SCALE, r0 + 0.05)
-		_fx_mi(root, _fx_wedge_mesh(r0, r1, half, 0.075), m_main, Vector3(0.0, 0.038, 0.0))
-		var edge0 := maxf(r0, r1 - 0.16)
-		_fx_mi(root, _fx_wedge_mesh(edge0, r1, half, 0.135), m_hot, Vector3(0.0, 0.048, 0.0))
-		if r1 - r0 > 0.35:
-			_fx_mi(root, _fx_wedge_mesh(r0, minf(r1, r0 + 0.048), half, 0.095),
-				m_hot, Vector3(0.0, 0.05, 0.0))
+		# One continuous translucent fan teaches the range. During the active
+		# cut a single smooth leading crescent and a faint lagging afterimage
+		# carry the motion; no radial guides or stacked concentric strips cut the
+		# fan into visual noise.
+		var m_sec_body := _fx_mat(col, 0.10, 0.34)
+		var m_sec_blade := _fx_mat(col.lightened(0.22), 0.0, 1.52)
+		var m_sec_trail := _fx_mat(col.lightened(0.04), 0.0, 0.76)
+		var steps := clampi(int(ceil(half * 25.0)), 10, 74)
+		var fill := _fx_mi(root, _fx_wedge_plane_mesh(r0, r1, half, steps), m_sec_body, Vector3(0.0, 0.032, 0.0))
+		fill.name = "SectorFill"
+		var trail := _fx_mi(root, _fx_wedge_plane_mesh(r1 * 0.69, r1 * 0.945, half * 0.84, steps), m_sec_trail, Vector3(0.0, 0.043, 0.0))
+		trail.name = "SectorTrail"
+		var scan_node: Node3D = null
+		var sweep_amount: float = absf(float(f.get("sweep", 0.0)))
+		if sweep_amount > 0.01:
+			# During wind-up show the whole swept corridor at low opacity. The
+			# actual damaging slice is still exactly f.half wide at any instant.
+			scan_node = _fx_mi(root, _fx_wedge_plane_mesh(r0, r1, half + sweep_amount * 0.5, steps + 6), m_sec_trail, Vector3(0.0, 0.029, 0.0))
+			scan_node.name = "SectorScanArc"
+			scan_node.rotation.y = -float(f.sweep) * 0.5
+			scan_node.visible = false
+		var blade := _fx_mi(root, _fx_wedge_plane_mesh(r1 * 0.75, r1 * 0.996, half * 0.90, steps), m_sec_blade, Vector3(0.0, 0.078, 0.0))
+		blade.name = "SectorBlade"
+		root.set_meta("fx_anim", "sector")
+		root.set_meta("fx_sec_body", m_sec_body)
+		root.set_meta("fx_sec_blade", m_sec_blade)
+		root.set_meta("fx_sec_trail", m_sec_trail)
+		root.set_meta("fx_sec_fill", fill)
+		root.set_meta("fx_sec_blade_node", blade)
+		root.set_meta("fx_sec_trail_node", trail)
+		if scan_node != null:
+			root.set_meta("fx_sec_scan_node", scan_node)
+		root.set_meta("fx_mats", [])
+		root.set_meta("fx_bases", [])
+		return root
 	elif shape == "ring_gap":
 		var rmax := maxf(float(f.r1), 1.0)
 		var inner := clampf(1.0 - float(f.thick) / rmax, 0.025, 0.94)
 		var half := (TAU - float(f.gap)) * 0.5
 		var steps := clampi(int(ceil(half * 28.0)), 14, 92)
-		_fx_mi(root, _fx_wedge_mesh(inner, 1.0, half, 0.09, steps), m_main, Vector3(0.0, 0.04, 0.0))
+		_fx_mi(root, _fx_wedge_plane_mesh(inner, 1.0, half, steps), m_main, Vector3(0.0, 0.04, 0.0))
 		var rim_in := maxf(inner, 1.0 - 13.0 / rmax)
-		_fx_mi(root, _fx_wedge_mesh(rim_in, 1.0, half, 0.14, steps),
+		_fx_mi(root, _fx_wedge_plane_mesh(rim_in, 1.0, half, steps),
 			m_hot, Vector3(0.0, 0.052, 0.0))
+		if String(f.get("look", "")) == "furnace_ring":
+			# Furnace exhaust: split the shockwave into three nested, readable
+			# bands and edge the moving arc with flame tongues. The opening stays
+			# exactly as wide as the damaging hit-test expects.
+			var m_wave := _fx_mat(col.lightened(0.28), 0.36, 1.55)
+			mats.append(m_wave)
+			bases.append(0.42)
+			_fx_mi(root, _fx_wedge_plane_mesh(maxf(inner, 0.945), 0.975, half * 0.992, steps),
+				m_wave, Vector3(0.0, 0.105, 0.0))
+			_fx_mi(root, _fx_wedge_plane_mesh(maxf(inner, inner + 0.015), minf(1.0, inner + 0.055), half * 0.988, steps),
+				m_wave, Vector3(0.0, 0.082, 0.0))
+			var tongue := _fx_mi(root, _cyl(0.004, 0.050, 0.28, 7), m_hot, Vector3.ZERO)
+			var tongue_count: int = 14
+			for ti in range(tongue_count):
+				var ta: float = -half + (TAU - float(f.gap)) * (float(ti) + 0.5) / float(tongue_count)
+				_fx_mi(root, tongue.mesh, m_hot if ti % 2 == 0 else m_wave,
+					Vector3(cos(ta) * 0.955, 0.18 + 0.035 * float(ti % 3), sin(ta) * 0.955),
+					Vector3(0.0, 0.0, -ta + PI * 0.5), Vector3(0.70, 0.72 + 0.18 * float(ti % 2), 0.70))
+			tongue.queue_free()
 	elif shape == "cross":
 		var length := float(f.length) * SCALE
 		var width := maxf(float(f.halfwidth) * SCALE, 0.03)
 		var arms := maxi(1, int(f.arms))
+		var m_lance_core := _fx_mat(col.lightened(0.26), 0.46, 1.20)
+		var m_lance_body: StandardMaterial3D = m_lance_core
+		var m_lance_rail: StandardMaterial3D = m_lance_core
+		var arm_records: Array = []
+		var lance_mesh := _fx_lance_mesh(length, width, 0.065)
+		var core_mesh := _box(Vector3(length * 0.78, 0.035, maxf(0.025, width * 0.27)))
+		var rail_mesh := _box(Vector3(length * 0.70, 0.028, maxf(0.010, width * 0.075)))
+		var chevron_mesh := _box(Vector3(maxf(0.075, length * 0.085), 0.030, maxf(0.018, width * 0.11)))
 		for k in range(arms):
 			var arm := Node3D.new()
 			arm.rotation.y = -TAU * float(k) / float(arms)
 			root.add_child(arm)
-			_fx_mi(arm, _box(Vector3(length, 0.075, width * 2.0)), m_main,
-				Vector3(length * 0.5, 0.04, 0.0))
-			_fx_mi(arm, _box(Vector3(length * 0.94, 0.04, width * 0.44)), m_hot,
-				Vector3(length * 0.47, 0.09, 0.0))
-			_fx_mi(arm, _sph(width * 1.2, 14), m_hot, Vector3(length, 0.085, 0.0),
-				Vector3.ZERO, Vector3(1.0, 0.65, 1.0))
+			var reveal := Node3D.new()
+			arm.add_child(reveal)
+			_fx_mi(reveal, lance_mesh, m_lance_body, Vector3(0.0, 0.045, 0.0))
+			_fx_mi(reveal, core_mesh, m_lance_core, Vector3(length * 0.47, 0.105, 0.0))
+			for side in [-1.0, 1.0]:
+				_fx_mi(reveal, rail_mesh, m_lance_rail,
+					Vector3(length * 0.42, 0.098, side * width * 0.70))
+			# Three nested chevrons point along the actual hit line. They are
+			# especially useful for two-arm line attacks whose threat is easy to
+			# confuse with decorative lightning or beam previews.
+			for c in range(3):
+				var cx: float = length * (0.38 + 0.17 * float(c))
+				for side in [-1.0, 1.0]:
+					var bar := _fx_mi(reveal, chevron_mesh, m_lance_core,
+						Vector3(cx - length * 0.045, 0.125, side * width * 0.30),
+						Vector3(0.0, -side * 0.68, 0.0))
+			# Ten cosmetic meshes share one material; bake them into one draw call
+			# per arm. A cross is common in dense fights, so 50 small draw calls
+			# per telegraph was the hottest remaining combat cost.
+			_merge_enemy_rig_meshes(reveal)
+			var pulses: Array = []
+			for p in range(1):
+				var pulse := _fx_mi(arm, _sph(maxf(0.035, width * 0.52), 14), m_lance_core,
+					Vector3(length * 0.15, 0.13, 0.0), Vector3.ZERO, Vector3(1.55, 0.46, 1.0))
+				pulses.append(pulse)
+			arm_records.append({"arm": arm, "reveal": reveal, "pulses": pulses})
+		# A riveted hub locks the arms together and removes the old floating-box
+		# look where four plain rectangles merely overlapped at the origin.
+		var hub := Node3D.new()
+		root.add_child(hub)
+		_fx_mi(hub, _tor(0.72, 1.0, 26), m_lance_core, Vector3(0.0, 0.105, 0.0),
+			Vector3.ZERO, Vector3(width * 1.35, 0.30, width * 1.35))
+		_fx_mi(hub, _sph(maxf(0.05, width * 0.66), 16), m_lance_core, Vector3(0.0, 0.125, 0.0),
+			Vector3.ZERO, Vector3(1.0, 0.46, 1.0))
+		_merge_enemy_rig_meshes(hub)
+		root.set_meta("fx_anim", "cross")
+		root.set_meta("fx_lance_body", m_lance_body)
+		root.set_meta("fx_lance_core", m_lance_core)
+		root.set_meta("fx_lance_rail", m_lance_rail)
+		root.set_meta("fx_lance_arms", arm_records)
+		root.set_meta("fx_lance_length", length)
+		root.set_meta("fx_mats", [])
+		root.set_meta("fx_bases", [])
+		return root
 	elif shape == "spikes":
 		var radius := maxf(float(f.radius) * SCALE, 0.06)
 		_fx_mi(root, _cyl(1.0, 1.0, 0.042, 30), m_main, Vector3(0.0, 0.026, 0.0),
@@ -5047,6 +5765,41 @@ func _build_enemy_fx_view(f: Dictionary) -> Node3D:
 			if look == "mirror_bloom":
 				_fx_mi(root, _sph(maxf(radius * 0.22, 0.16), 16), m_hot,
 					Vector3(0.0, 0.34, 0.0), Vector3.ZERO, Vector3(1.0, 1.4, 1.0))
+		elif look == "forge_mini":
+			# The foreman's hammer mark: a glowing anvil stamped onto the target.
+			_fx_mi(root, _box(Vector3(radius * 0.86, 0.075, radius * 0.27)), m_main, Vector3(0.0, 0.12, 0.0))
+			_fx_mi(root, _box(Vector3(radius * 0.46, 0.10, radius * 0.34)), m_main, Vector3(0.0, 0.17, 0.0))
+			_fx_mi(root, _box(Vector3(radius * 1.02, 0.050, radius * 0.12)), m_hot, Vector3(0.0, 0.235, 0.0))
+			_fx_mi(root, _sph(radius * 0.18, 14), m_hot, Vector3(-radius * 0.48, 0.16, 0.0), Vector3.ZERO, Vector3(1.15, 0.42, 0.65))
+			for spike_i in range(4):
+				var sa: float = PI * 0.25 + float(spike_i) * PI * 0.5
+				_fx_mi(root, _box(Vector3(radius * 0.12, 0.065, radius * 0.32)), m_main,
+					Vector3(cos(sa) * radius * 0.76, 0.095, sin(sa) * radius * 0.76),
+					Vector3(0.0, -sa, 0.0))
+		elif look == "forge_vent":
+			# A real floor furnace: cast-iron grate, bright slots and four heat
+			# plumes that gather height through the wind-up before erupting.
+			var vent_nodes: Array = []
+			for bar_i in range(5):
+				var bz: float = lerpf(-radius * 0.54, radius * 0.54, float(bar_i) / 4.0)
+				var span: float = radius * 1.42 * sqrt(maxf(0.08, 1.0 - pow(bz / maxf(radius, 0.01), 2.0) * 0.68))
+				_fx_mi(root, _box(Vector3(span, 0.060, maxf(0.055, radius * 0.085))), m_main,
+					Vector3(0.0, 0.12, bz))
+				_fx_mi(root, _box(Vector3(span * 0.82, 0.025, maxf(0.020, radius * 0.027))), m_hot,
+					Vector3(0.0, 0.165, bz))
+			var plume_mesh := _cyl(0.012, 0.10, 0.52, 7)
+			for p_i in range(4):
+				var pa: float = PI * 0.25 + float(p_i) * PI * 0.5
+				var plume := _fx_mi(root, plume_mesh, m_hot,
+					Vector3(cos(pa) * radius * 0.50, 0.17, sin(pa) * radius * 0.50),
+					Vector3.ZERO, Vector3(0.72, 0.10, 0.72))
+				vent_nodes.append(plume)
+			for tooth_i in range(8):
+				var fa: float = TAU * float(tooth_i) / 8.0
+				_fx_mi(root, _box(Vector3(radius * 0.16, 0.065, radius * 0.20)), m_hot if tooth_i % 2 == 0 else m_main,
+					Vector3(cos(fa) * radius * 0.88, 0.115, sin(fa) * radius * 0.88),
+					Vector3(0.0, -fa + PI * 0.5, 0.0))
+			root.set_meta("fx_vent_nodes", vent_nodes)
 		elif look == "bubble":
 			var bub := _fx_mat(col.lightened(0.42), 0.24, 1.15)
 			mats.append(bub)
@@ -5072,15 +5825,13 @@ func _sync_enemy_fx() -> void:
 		seen[fid] = true
 		var v: Node3D = enemy_fx_views.get(fid)
 		if not is_instance_valid(v):
-			v = _build_enemy_fx_view(f)
-			enemy_fx_root.add_child(v)
+			v = _acquire_enemy_fx_view(f)
 			enemy_fx_views[fid] = v
 		_update_enemy_fx_view(v, f)
 	for fid in enemy_fx_views.keys():
 		if not seen.has(fid):
 			var stale: Node3D = enemy_fx_views[fid]
-			if is_instance_valid(stale):
-				stale.queue_free()
+			_release_enemy_fx_view(stale)
 			enemy_fx_views.erase(fid)
 
 
@@ -5109,12 +5860,101 @@ func _update_enemy_fx_view(v: Node3D, f: Dictionary) -> void:
 	v.scale = Vector3.ONE
 	if shape == "sector":
 		v.rotation.y = -float(f.get("cur_ang", f.get("ang", 0.0)))
+		if String(v.get_meta("fx_anim", "")) == "sector":
+			var body: StandardMaterial3D = v.get_meta("fx_sec_body")
+			var blade_m: StandardMaterial3D = v.get_meta("fx_sec_blade")
+			var trail_m: StandardMaterial3D = v.get_meta("fx_sec_trail")
+			var fill_node: Node3D = v.get_meta("fx_sec_fill")
+			var blade_node: Node3D = v.get_meta("fx_sec_blade_node")
+			var trail_node: Node3D = v.get_meta("fx_sec_trail_node")
+			var scan_node: Node3D = v.get_meta("fx_sec_scan_node") if v.has_meta("fx_sec_scan_node") else null
+			var sweep_dir: float = float(f.get("sweep", 0.0))
+			if age < windup:
+				var charge: float = smoothstep(0.0, 1.0, t)
+				var pulse: float = 0.5 + 0.5 * sin(age * (9.0 + 13.0 * t))
+				body.albedo_color.a = 0.0 if scan_node != null else 0.10 + 0.06 * charge
+				blade_m.albedo_color.a = 0.0
+				trail_m.albedo_color.a = 0.10 + 0.045 * pulse if scan_node != null else 0.0
+				fill_node.visible = scan_node == null
+				blade_node.visible = false
+				trail_node.visible = false
+				if scan_node != null:
+					scan_node.visible = true
+				var focus_scale: float = lerpf(0.90, 1.0, charge)
+				v.scale = Vector3(focus_scale, 1.0, focus_scale)
+			elif age < windup + active:
+				var cut: float = clampf((age - windup) / active, 0.0, 1.0)
+				body.albedo_color.a = 0.12 - 0.045 * cut
+				fill_node.visible = true
+				blade_m.albedo_color.a = 0.68 + 0.07 * sin(age * 55.0)
+				trail_m.albedo_color.a = 0.23 * (1.0 - cut * 0.32)
+				blade_node.visible = true
+				trail_node.visible = true
+				if scan_node != null:
+					scan_node.visible = false
+				blade_node.position.y = 0.078 + 0.018 * sin(cut * PI)
+				trail_node.position.y = 0.043
+				trail_node.rotation.y = sweep_dir * 0.31
+				blade_node.scale = Vector3.ONE * (1.0 + 0.018 * sin(age * 48.0))
+				v.scale = Vector3.ONE
+			else:
+				var fade: float = clampf((age - windup - active) / linger, 0.0, 1.0)
+				var remain: float = 1.0 - fade
+				body.albedo_color.a = 0.075 * remain
+				fill_node.visible = true
+				blade_m.albedo_color.a = 0.58 * remain * remain
+				trail_m.albedo_color.a = 0.16 * remain
+				blade_node.visible = true
+				trail_node.visible = true
+				if scan_node != null:
+					scan_node.visible = false
+				blade_node.position.y = 0.078 + 0.15 * fade
+				trail_node.position.y = 0.043 + 0.08 * fade
+				trail_node.rotation.y = sweep_dir * 0.31
+				blade_node.scale = Vector3.ONE * (1.0 + 0.07 * fade)
+				var release_scale: float = 1.0 + 0.065 * fade
+				v.scale = Vector3(release_scale, 1.0, release_scale)
 	elif shape == "ring_gap":
 		var sr := maxf(float(f.cur_r) * SCALE, 0.085)
 		v.scale = Vector3(sr, 1.0, sr)
 		v.rotation.y = -(float(f.cur_gap) + PI)
 	elif shape == "cross":
 		v.rotation.y = -float(f.ang)
+		if String(v.get_meta("fx_anim", "")) == "cross":
+			var body: StandardMaterial3D = v.get_meta("fx_lance_body")
+			var core: StandardMaterial3D = v.get_meta("fx_lance_core")
+			var rail: StandardMaterial3D = v.get_meta("fx_lance_rail")
+			var arm_records: Array = v.get_meta("fx_lance_arms", [])
+			var length: float = float(v.get_meta("fx_lance_length", 1.0))
+			var growth := 1.0
+			if age < windup:
+				growth = 0.12 + 0.88 * smoothstep(0.0, 1.0, t)
+				body.albedo_color.a = 0.045 + 0.065 * t
+				core.albedo_color.a = 0.22 + 0.34 * t + 0.08 * sin(age * 20.0)
+				rail.albedo_color.a = 0.18 + 0.28 * t
+			elif age < windup + active:
+				growth = 1.0 + 0.018 * sin(age * 44.0)
+				body.albedo_color.a = 0.12
+				core.albedo_color.a = 0.70 + 0.06 * sin(age * 58.0)
+				rail.albedo_color.a = 0.55
+			else:
+				var fade: float = clampf((age - windup - active) / linger, 0.0, 1.0)
+				var remain: float = 1.0 - fade
+				growth = 1.0 + 0.065 * fade
+				body.albedo_color.a = 0.10 * remain
+				core.albedo_color.a = 0.64 * remain * remain
+				rail.albedo_color.a = 0.42 * remain
+			for arm_i in range(arm_records.size()):
+				var rec: Dictionary = arm_records[arm_i]
+				var reveal: Node3D = rec.reveal
+				reveal.scale = Vector3(growth, 1.0, 1.0)
+				var pulses: Array = rec.pulses
+				for pulse_i in range(pulses.size()):
+					var pulse_node: Node3D = pulses[pulse_i]
+					var phase_offset: float = float(pulse_i) * 0.43 + float(arm_i) * 0.11
+					var travel: float = fposmod(t * 0.70 + age * 0.36 + phase_offset, 0.84)
+					pulse_node.position.x = length * (0.10 + travel)
+					pulse_node.visible = age >= windup * 0.30
 	elif shape == "spikes":
 		var grow := t * t * (3.0 - 2.0 * t)
 		if age >= windup + active:
@@ -5122,3 +5962,745 @@ func _update_enemy_fx_view(v: Node3D, f: Dictionary) -> void:
 		v.scale = Vector3(1.0, maxf(grow, 0.04), 1.0)
 	else:
 		v.rotation.y = 0.28 * sin(age * 2.4 + float(f.id)) + float(f.id) * 0.32
+		if v.has_meta("fx_vent_nodes"):
+			var plumes: Array = v.get_meta("fx_vent_nodes")
+			var vent_h: float = 0.08
+			if age < windup:
+				vent_h = 0.08 + 0.84 * t * t * (3.0 - 2.0 * t)
+			elif age < windup + active:
+				var burst_t: float = clampf((age - windup) / active, 0.0, 1.0)
+				vent_h = 1.04 + 0.30 * sin(burst_t * PI) - 0.24 * burst_t
+			else:
+				var settle_t: float = clampf((age - windup - active) / linger, 0.0, 1.0)
+				vent_h = 0.80 * (1.0 - settle_t)
+			for pi in range(plumes.size()):
+				var plume: Node3D = plumes[pi]
+				var wobble: float = 0.92 + 0.10 * sin(age * 15.0 + float(pi) * 1.9 + float(f.id))
+				plume.scale = Vector3(0.68 + 0.20 * vent_h, maxf(0.045, vent_h * wobble), 0.68 + 0.20 * vent_h)
+
+
+# ---------- Night IV: diva waves, depth vortex and 3D coral anchors ----------
+func _diva_mat(c: Color, alpha: float, rough: float = 0.24, metal: float = 0.04, emit: float = 0.0) -> StandardMaterial3D:
+	var m := _m(Color(c.r, c.g, c.b, alpha), rough, metal, emit)
+	if alpha < 0.999:
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.albedo_color = Color(c.r, c.g, c.b, alpha)
+		m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return m
+
+
+func _diva_clear_views() -> void:
+	if not is_instance_valid(diva_ultimate_root):
+		return
+	for child in diva_ultimate_root.get_children():
+		diva_ultimate_root.remove_child(child)
+		child.queue_free()
+	diva_wave_views.clear()
+	diva_vortex_view.clear()
+
+
+func _sync_diva_current_3d() -> void:
+	if not is_instance_valid(diva_ultimate_root):
+		return
+	if game.boss_ultimate.is_empty() or String(game.boss_ultimate.get("kind", "")) != "drowned_cyclone":
+		diva_ultimate_root.visible = false
+		if diva_ultimate_signature != "":
+			diva_ultimate_signature = ""
+			_diva_clear_views()
+		return
+	var st: Dictionary = game.boss_ultimate
+	var data: Dictionary = st.data
+	var mode: String = String(data.get("mode", "waves"))
+	var signature := "%d:%s" % [int(st.get("uid", -1)), mode]
+	if signature != diva_ultimate_signature:
+		diva_ultimate_signature = signature
+		_diva_clear_views()
+		if mode == "waves":
+			_build_diva_waves(data)
+		else:
+			_build_diva_vortex(data)
+	diva_ultimate_root.visible = true
+	if mode == "waves":
+		_sync_diva_waves(st)
+	else:
+		_sync_diva_vortex(st)
+
+
+func _build_diva_waves(data: Dictionary) -> void:
+	var palette: Array = [Color("#65e3e8"), Color("#69c7ff"), Color("#7be8c0")]
+	for wi in range(data.get("waves", []).size()):
+		var group := Node3D.new()
+		group.name = "DivaWave%d" % wi
+		diva_ultimate_root.add_child(group)
+		var color: Color = palette[clampi(wi, 0, palette.size() - 1)]
+		var water_mat := _diva_mat(color.darkened(0.12), 0.72, 0.14, 0.02, 0.62)
+		var foam_mat := _diva_mat(Color("#b8f3ff"), 0.68, 0.30, 0.0, 0.72)
+		var bodies: Array = []
+		for j in range(17):
+			var seg := Node3D.new()
+			group.add_child(seg)
+			var water := MeshInstance3D.new()
+			water.mesh = _sph(1.0, 12)
+			water.material_override = water_mat
+			water.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			seg.add_child(water)
+			var crest := MeshInstance3D.new()
+			crest.mesh = _sph(1.0, 12)
+			crest.material_override = foam_mat
+			crest.position = Vector3(0.0, 0.76, 0.0)
+			crest.scale = Vector3(0.62, 0.11, 0.34)
+			crest.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			seg.add_child(crest)
+			bodies.append(seg)
+		diva_wave_views.append({"group": group, "segments": bodies, "water_mat": water_mat, "foam_mat": foam_mat})
+
+
+func _sync_diva_waves(st: Dictionary) -> void:
+	var t: float = float(st.elapsed)
+	var data: Dictionary = st.data
+	for wi in range(diva_wave_views.size()):
+		var view: Dictionary = diva_wave_views[wi]
+		var wv: Dictionary = data.waves[wi]
+		var group: Node3D = view.group
+		var active: bool = t >= float(wv.spawn_t) and t < float(wv.vanish_t)
+		group.visible = active
+		if not active:
+			continue
+		var segments: Array = view.segments
+		var water_mat: StandardMaterial3D = view.water_mat
+		var foam_mat: StandardMaterial3D = view.foam_mat
+		var pre: bool = t < float(wv.launch_t)
+		if pre:
+			var warn_u: float = clampf((t - float(wv.spawn_t)) / maxf(float(wv.launch_t) - float(wv.spawn_t), 0.01), 0.0, 1.0)
+			water_mat.albedo_color.a = 0.20 + 0.26 * warn_u
+			water_mat.emission_energy_multiplier = 0.54 + 0.38 * warn_u
+			foam_mat.albedo_color.a = 0.24 + 0.30 * warn_u
+			for j in range(segments.size()):
+				var seg: Node3D = segments[j]
+				var u: float = float(j) / float(segments.size() - 1)
+				var ang: float = float(wv.angle) + lerpf(-float(wv.half_angle), float(wv.half_angle), u)
+				var rad: float = lerpf(92.0, 218.0, smoothstep(0.0, 1.0, warn_u))
+				var ripple: float = 0.5 + 0.5 * sin(float(j) * 0.9 + float(game.anim_time) * 8.0)
+				seg.rotation.y = -ang
+				seg.position = Vector3(cos(ang) * rad * SCALE, 0.035 + 0.025 * ripple, sin(ang) * rad * SCALE)
+				seg.scale = Vector3(0.070, 0.028 + 0.022 * ripple, 0.165 * SCALE * 62.5 * 0.9)
+		else:
+			var flight_u: float = clampf((t - float(wv.launch_t)) / maxf(float(wv.vanish_t) - float(wv.launch_t), 0.01), 0.0, 1.0)
+			var front: float = float(wv.get("front", wv.radius))
+			var envelope: float = 0.45 + 0.55 * sin(flight_u * PI)
+			water_mat.albedo_color.a = 0.93 * (1.0 - 0.2 * flight_u)
+			water_mat.emission_energy_multiplier = 0.78 + 0.32 * envelope
+			foam_mat.albedo_color.a = 0.88
+			var arc_len: float = 2.0 * float(wv.half_angle) * maxf(front, 80.0) * SCALE
+			var half_tangent: float = maxf(0.075, arc_len / float(segments.size()) * 0.94)
+			for j in range(segments.size()):
+				var seg2: Node3D = segments[j]
+				var u2: float = float(j) / float(segments.size() - 1)
+				var ang2: float = float(wv.angle) + lerpf(-float(wv.half_angle), float(wv.half_angle), u2)
+				var crest_ripple: float = 0.5 + 0.5 * sin(float(j) * 1.27 + t * 11.0)
+				var rise: float = envelope * (0.72 + 0.28 * crest_ripple)
+				seg2.rotation.y = -ang2
+				seg2.position = Vector3(cos(ang2) * front * SCALE, 0.055 + 0.28 * rise, sin(ang2) * front * SCALE)
+				seg2.scale = Vector3(0.125 + 0.055 * rise, 0.16 + 0.38 * rise, half_tangent)
+
+
+func _build_diva_vortex(data: Dictionary) -> void:
+	var vortex := Node3D.new()
+	vortex.name = "TideVortex3D"
+	vortex.position = w3(data.center, 0.0)
+	diva_ultimate_root.add_child(vortex)
+	var basin_mat := _diva_mat(Color("#0a5f8a"), 0.84, 0.20, 0.03, 0.55)
+	_mi(vortex, _cyl(3.40, 3.86, 0.13, 32), basin_mat, Vector3(0.0, 0.035, 0.0))
+	var rim_mat := _diva_mat(Color("#79f0f5"), 0.86, 0.16, 0.10, 1.65)
+	_mi(vortex, _tor(3.58, 3.88, 28), rim_mat, Vector3(0.0, 0.11, 0.0))
+	var ring_radii: Array = [3.36, 2.70, 2.02, 1.36, 0.80]
+	var ring_heights: Array = [0.16, 0.40, 0.68, 0.99, 1.24]
+	var ring_cols: Array = [Color("#2d9fd0"), Color("#3fc9e4"), Color("#66e6f1"), Color("#9bf3f5"), Color("#ddffff")]
+	var rings: Array = []
+	for ri in range(ring_radii.size()):
+		var rr: float = float(ring_radii[ri])
+		var mat := _diva_mat(ring_cols[ri], 0.54 + 0.055 * float(ri), 0.14, 0.0, 1.15 + 0.18 * float(ri))
+		var ring := _mi(vortex, _tor(rr - 0.16, rr + 0.16, 28), mat, Vector3(0.0, float(ring_heights[ri]), 0.0))
+		rings.append({"node": ring, "mat": mat, "radius": rr, "base_y": float(ring_heights[ri])})
+	var arm_nodes: Array = []
+	for arm_i in range(6):
+		var arm_mat := _diva_mat(Color("#76eff7") if arm_i % 2 == 0 else Color("#49c9ef"), 0.76, 0.12, 0.0, 1.45)
+		var nodes: Array = []
+		for seg_i in range(22):
+			var orb := _mi(vortex, _sph(1.0, 12), arm_mat, Vector3.ZERO)
+			orb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			nodes.append(orb)
+		arm_nodes.append({"nodes": nodes, "mat": arm_mat, "arm": arm_i})
+	var bubbles: Array = []
+	var bubble_mat := _diva_mat(Color("#d7ffff"), 0.56, 0.12, 0.0, 1.15)
+	for bi in range(28):
+		var bubble := _mi(vortex, _sph(1.0, 12), bubble_mat, Vector3.ZERO)
+		bubble.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		bubbles.append(bubble)
+	var core_mat := _diva_mat(Color("#d7fdff"), 0.94, 0.14, 0.05, 2.6)
+	var core := _mi(vortex, _sph(0.34, 16), core_mat, Vector3(0.0, 1.40, 0.0))
+	var core_ring_mat := _diva_mat(Color("#ffe391"), 0.72, 0.16, 0.16, 1.7)
+	var core_ring := _mi(vortex, _tor(0.34, 0.47, 24), core_ring_mat, Vector3(0.0, 1.42, 0.0))
+	var anchors: Array = []
+	for node in data.get("nodes", []):
+		anchors.append(_build_diva_coral_anchor(vortex, node, data.center))
+	var burst_rings: Array = []
+	for bri in range(4):
+		var bm := _diva_mat(Color("#ffae3d"), 0.0, 0.12, 0.03, 1.65)
+		var br := _mi(vortex, _tor(1.02 + 0.12 * float(bri), 1.24 + 0.12 * float(bri), 28), bm, Vector3(0.0, 0.12 + 0.14 * float(bri), 0.0))
+		br.visible = false
+		burst_rings.append({"node": br, "mat": bm})
+	var spray: Array = []
+	var spray_mat := _diva_mat(Color("#aeefff"), 0.72, 0.14, 0.0, 1.5)
+	for spi in range(18):
+		var drop := _mi(vortex, _sph(1.0, 12), spray_mat, Vector3.ZERO)
+		drop.visible = false
+		drop.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		spray.append(drop)
+	diva_vortex_view = {
+		"vortex": vortex, "rings": rings, "arms": arm_nodes, "bubbles": bubbles,
+		"core": core, "core_mat": core_mat, "core_ring": core_ring, "core_ring_mat": core_ring_mat,
+		"anchors": anchors, "burst_rings": burst_rings, "spray": spray, "spray_mat": spray_mat,
+		"rim_mat": rim_mat, "basin_mat": basin_mat,
+	}
+
+
+func _build_diva_coral_anchor(parent: Node3D, node: Dictionary, center: Vector2) -> Dictionary:
+	var pos2: Vector2 = node.pos
+	var root := Node3D.new()
+	root.name = String(node.id)
+	root.position = w3(pos2, 0.025) - w3(center, 0.0)
+	parent.add_child(root)
+	var base_mat := _diva_mat(Color("#1e5560"), 0.58, 0.48, 0.12, 0.10)
+	var gold_mat := _diva_mat(Color("#e8c374"), 0.28, 0.56, 0.18, 0.55)
+	_mi(root, _cyl(0.42, 0.55, 0.16, 20), base_mat, Vector3(0.0, 0.08, 0.0))
+	_mi(root, _tor(0.39, 0.52, 24), gold_mat, Vector3(0.0, 0.165, 0.0))
+	var coral_col := Color("#ff8a64") if int(node.get("index", 0)) % 2 == 0 else Color("#f36f95")
+	var coral_mat := _diva_mat(coral_col, 0.96, 0.34, 0.08, 0.34)
+	var tip_mat := _diva_mat(Color("#ffd4a0"), 0.94, 0.28, 0.04, 1.45)
+	var branches: Array = []
+	var branch_segments: Array = [
+		[Vector3(0.0, 0.10, 0.0), Vector3(0.04, 0.63, 0.02), 0.085],
+		[Vector3(0.04, 0.42, 0.02), Vector3(-0.28, 0.78, 0.04), 0.066],
+		[Vector3(-0.17, 0.63, 0.03), Vector3(-0.36, 0.96, 0.02), 0.052],
+		[Vector3(0.04, 0.48, 0.02), Vector3(0.33, 0.83, -0.03), 0.062],
+		[Vector3(0.22, 0.69, -0.01), Vector3(0.48, 0.98, -0.05), 0.048],
+		[Vector3(0.04, 0.38, 0.02), Vector3(0.11, 0.73, -0.26), 0.055],
+		[Vector3(0.08, 0.62, -0.17), Vector3(0.03, 0.94, -0.35), 0.044],
+	]
+	for seg in branch_segments:
+		var a: Vector3 = seg[0]
+		var b: Vector3 = seg[1]
+		var rod := _rod(root, a, b, float(seg[2]), coral_mat)
+		branches.append({"node": rod, "origin": rod.position, "quat": rod.quaternion, "radius": float(seg[2]), "out": (b - a).normalized()})
+	var tips: Array = []
+	for tip_i in range(4):
+		var tp: Vector3 = branch_segments[tip_i + 1][1] if tip_i < 2 else branch_segments[tip_i + 3][1]
+		var tip := _mi(root, _sph(0.070, 12), tip_mat, tp)
+		tips.append({"node": tip, "origin": tip.position})
+	var bubbles: Array = []
+	var bmat := _diva_mat(Color("#bffcff"), 0.70, 0.12, 0.0, 1.4)
+	for bi in range(7):
+		var bp := Vector3(-0.30 + float(bi) * 0.10, 0.28 + 0.08 * float(bi % 3), 0.10 * sin(float(bi) * 1.9))
+		var bubble := _mi(root, _sph(0.028 + 0.008 * float(bi % 2), 10), bmat, bp)
+		bubbles.append({"node": bubble, "origin": bp, "phase": float(bi) * 0.83})
+	return {"root": root, "branches": branches, "tips": tips, "bubbles": bubbles, "coral_mat": coral_mat, "tip_mat": tip_mat}
+
+
+func _sync_diva_vortex(st: Dictionary) -> void:
+	if diva_vortex_view.is_empty():
+		return
+	var t: float = float(st.elapsed)
+	var data: Dictionary = st.data
+	var cleared: bool = bool(data.get("anchors_cleared", false))
+	var factor: float = float(data.get("pull_factor", 1.0))
+	var progress: float = float(data.get("pull_progress", 0.0))
+	var vortex: Node3D = diva_vortex_view.vortex
+	var spin: float = float(game.anim_time) * (1.15 + 0.45 * factor)
+	var collapse: float = 1.0
+	var impact_t: float = float(data.impact_t)
+	var blast_visual_age: float = maxf(0.0, t - impact_t) if bool(data.get("final_done", false)) and not cleared else -1.0
+	var burst_dim: float = clampf(1.0 - blast_visual_age / 0.55, 0.0, 1.0) if blast_visual_age >= 0.0 else 1.0
+	if cleared and t >= impact_t - 0.35:
+		collapse = lerpf(1.0, 0.62, clampf((t - (impact_t - 0.35)) / 0.35, 0.0, 1.0))
+	vortex.scale = Vector3(collapse, 1.0, collapse)
+	var rings: Array = diva_vortex_view.rings
+	for ri in range(rings.size()):
+		var rec: Dictionary = rings[ri]
+		var rn: Node3D = rec.node
+		var rm: StandardMaterial3D = rec.mat
+		rn.visible = blast_visual_age < 0.0
+		rn.rotation.y = spin * (0.55 + 0.08 * float(ri))
+		rn.position.y = float(rec.base_y) + 0.035 * sin(spin * 1.4 + float(ri))
+		rm.albedo_color.a = (0.46 + 0.045 * float(ri)) * (0.64 + 0.36 * factor) * (0.35 + 0.65 * burst_dim)
+		rm.emission_energy_multiplier = (0.82 + 0.13 * float(ri)) * (0.76 + 0.44 * (1.0 - 0.55 * factor))
+	var arms: Array = diva_vortex_view.arms
+	for ai in range(arms.size()):
+		var arm: Dictionary = arms[ai]
+		var nodes: Array = arm.nodes
+		var am: StandardMaterial3D = arm.mat
+		am.albedo_color.a = (0.82 + 0.12 * (1.0 - factor)) * (0.35 + 0.65 * burst_dim)
+		am.emission_energy_multiplier = 1.62 + 0.72 * (1.0 - 0.55 * factor)
+		for si in range(nodes.size()):
+			var orb: MeshInstance3D = nodes[si]
+			orb.visible = blast_visual_age < 0.0
+			var u: float = float(si) / float(nodes.size() - 1)
+			var rad: float = 245.0 * (1.0 - 0.84 * u) * SCALE
+			var ang: float = spin * 1.22 + float(arm.arm) * TAU / float(arms.size()) + u * TAU * 2.0
+			var yy: float = 0.15 + 1.24 * u + 0.065 * sin(u * 17.0 + spin * 2.2 + float(arm.arm))
+			var size: float = lerpf(0.220, 0.090, u) * (0.78 + 0.22 * (1.0 - 0.35 * (1.0 - factor)))
+			orb.position = Vector3(cos(ang) * rad, yy, sin(ang) * rad)
+			orb.scale = Vector3(size, size * 0.72, size)
+	var bubbles: Array = diva_vortex_view.bubbles
+	for bi in range(bubbles.size()):
+		var bubble: MeshInstance3D = bubbles[bi]
+		bubble.visible = blast_visual_age < 0.0
+		var bu: float = fposmod(spin * 0.16 + float(bi) * 0.173, 1.0)
+		var br: float = 3.56 * (1.0 - bu * 0.88)
+		var ba: float = spin * 0.80 + float(bi) * 2.399 + bu * 6.2
+		var by: float = 0.20 + 1.18 * (1.0 - bu) + 0.09 * sin(float(bi) + spin)
+		var bs: float = 0.018 + 0.017 * (1.0 - bu)
+		bubble.position = Vector3(cos(ba) * br, by, sin(ba) * br)
+		bubble.scale = Vector3.ONE * bs
+	var core: MeshInstance3D = diva_vortex_view.core
+	var core_mat: StandardMaterial3D = diva_vortex_view.core_mat
+	var core_ring: MeshInstance3D = diva_vortex_view.core_ring
+	var core_ring_mat: StandardMaterial3D = diva_vortex_view.core_ring_mat
+	var core_pulse: float = 0.5 + 0.5 * sin(spin * 4.6)
+	core.position.y = 1.40 + 0.055 * sin(spin * 2.2)
+	var burst_core: float = 1.0 + (1.35 * sin(clampf(blast_visual_age / 0.38, 0.0, 1.0) * PI) if blast_visual_age >= 0.0 else 0.0)
+	core.scale = Vector3.ONE * (1.0 + 0.26 * core_pulse + 0.28 * progress * (1.0 - 0.45 * factor)) * burst_core
+	core_mat.albedo_color.a = 0.58 + 0.34 * core_pulse
+	core_mat.emission_energy_multiplier = 1.5 + 1.5 * core_pulse + 1.8 * progress
+	core_ring.rotation.y = -spin * 1.9
+	core_ring.scale = Vector3.ONE * (1.05 + 0.17 * sin(spin * 3.1))
+	core_ring_mat.albedo_color.a = 0.45 + 0.30 * progress
+	# 3D coral anchors: sway and bubble while alive; branches tumble/fade once hit.
+	var anchors: Array = diva_vortex_view.anchors
+	for ai2 in range(anchors.size()):
+		var view: Dictionary = anchors[ai2]
+		var node: Dictionary = data.nodes[ai2]
+		var a_root: Node3D = view.root
+		var broken: bool = bool(node.get("broken", false))
+		var age: float = maxf(0.0, t - float(node.get("broken_at", -1.0))) if broken else 0.0
+		a_root.rotation.z = 0.0 if broken else 0.055 * sin(float(game.anim_time) * 2.1 + float(ai2) * 2.3)
+		var coral_mat: StandardMaterial3D = view.coral_mat
+		coral_mat.emission_energy_multiplier = 0.32 if not broken else maxf(0.0, 0.65 * (1.0 - age / 0.8))
+		for branch in view.branches:
+			var bn: MeshInstance3D = branch.node
+			if not broken:
+				bn.visible = true
+				bn.position = branch.origin
+				bn.quaternion = branch.quat
+				bn.scale = Vector3.ONE
+			else:
+				var life_b: float = clampf(age / 0.78, 0.0, 1.0)
+				bn.visible = life_b < 0.99
+				var out_dir: Vector3 = branch.out
+				bn.position = (branch.origin as Vector3) + out_dir * (0.35 + 0.75 * life_b) + Vector3(0.0, 0.42 * life_b - 0.82 * life_b * life_b, 0.0)
+				bn.rotate_x(4.8 * life_b)
+				bn.scale = Vector3.ONE * maxf(0.03, 1.0 - life_b * 0.88)
+		for tip in view.tips:
+			var tn: MeshInstance3D = tip.node
+			tn.visible = not broken
+		for bub in view.bubbles:
+			var bnode: MeshInstance3D = bub.node
+			bnode.visible = not broken
+			if not broken:
+				var bp: Vector3 = bub.origin
+				bnode.position = bp + Vector3(0.04 * sin(spin * 1.3 + float(bub.phase)), 0.10 * fposmod(spin * 0.35 + float(bub.phase), 1.0), 0.0)
+	# 3D impact: expanding torus waves and arcing droplets. Clearing all anchors
+	# collapses the funnel safely instead of firing this burst.
+	var final_done: bool = bool(data.get("final_done", false))
+	var blast_age: float = blast_visual_age
+	var burst_rings: Array = diva_vortex_view.burst_rings
+	for bri2 in range(burst_rings.size()):
+		var brec: Dictionary = burst_rings[bri2]
+		var brn: MeshInstance3D = brec.node
+		var brm: StandardMaterial3D = brec.mat
+		var ba2: float = blast_age - 0.08 * float(bri2)
+		if ba2 < 0.0 or ba2 > 0.80:
+			brn.visible = false
+			continue
+		brn.visible = true
+		var bu2: float = clampf(ba2 / 0.80, 0.0, 1.0)
+		brn.position.y = 0.11 + 0.16 * float(bri2) + 0.22 * bu2
+		brn.scale = Vector3.ONE * lerpf(0.92 + 0.18 * float(bri2), 2.55 + 0.38 * float(bri2), smoothstep(0.0, 1.0, bu2))
+		brm.albedo_color.a = 0.88 * (1.0 - bu2)
+		brm.emission_energy_multiplier = 1.75 * (1.0 - bu2)
+	var spray: Array = diva_vortex_view.spray
+	for spi2 in range(spray.size()):
+		var drop: MeshInstance3D = spray[spi2]
+		if blast_age < 0.0 or blast_age > 1.05:
+			drop.visible = false
+			continue
+		var su: float = clampf(blast_age / 1.05, 0.0, 1.0)
+		var sa: float = TAU * float(spi2) / float(spray.size()) + float(spi2 % 3) * 0.27
+		var sr: float = (0.56 + 0.12 * float(spi2 % 4)) * (0.35 + 1.0 * su)
+		var sy: float = 0.16 + (1.28 + 0.12 * float(spi2 % 3)) * sin(su * PI) * (1.0 - 0.22 * su)
+		drop.visible = true
+		drop.position = Vector3(cos(sa) * sr, sy, sin(sa) * sr)
+		drop.scale = Vector3.ONE * (0.075 + 0.035 * float(spi2 % 3)) * (1.0 - 0.55 * su)
+
+
+# ---------- Final Bell: real 3D temple bells, impacts and broken floor ----------
+func _temple_mat(c: Color, rough: float, metal: float, emit: float = 0.0, alpha: float = 1.0) -> StandardMaterial3D:
+	var m := _m(Color(c.r, c.g, c.b, alpha), rough, metal, emit)
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return m
+
+
+func _temple_body_radius(y: float) -> float:
+	# Smooth approximation of the stacked bell profile, used to seat studs and
+	# relief bands on the curved bronze wall.
+	if y > 2.50:
+		return lerpf(0.46, 0.25, clampf((y - 2.50) / 0.42, 0.0, 1.0))
+	if y > 2.08:
+		return lerpf(0.68, 0.46, (y - 2.08) / 0.42)
+	if y > 1.50:
+		return lerpf(0.82, 0.68, (y - 1.50) / 0.58)
+	return lerpf(1.03, 0.82, clampf((y - 0.87) / 0.63, 0.0, 1.0))
+
+
+func _build_temple_bell_view(index: int) -> Dictionary:
+	var anchor := Node3D.new()
+	anchor.name = "TempleBell%d" % index
+	temple_bell_root.add_child(anchor)
+	var body := Node3D.new()
+	body.name = "BronzeBellBody"
+	anchor.add_child(body)
+
+	var bronze_dark := _temple_mat(Color("#3a2318"), 0.34, 0.78)
+	var bronze := _temple_mat(Color("#7a4b2e"), 0.32, 0.72)
+	var bronze_hi := _temple_mat(Color("#b0773e"), 0.28, 0.68)
+	var gold := _temple_mat(Color("#efbd61"), 0.23, 0.72, 0.035)
+	var gold_hi := _temple_mat(Color("#ffd98a"), 0.20, 0.62, 0.08)
+	var patina := _temple_mat(Color("#3d8b7e"), 0.42, 0.46, 0.025)
+	var patina_hi := _temple_mat(Color("#83d3bb"), 0.34, 0.38, 0.08)
+	var cavity := _temple_mat(Color("#100c0d"), 0.72, 0.18)
+	var mats: Array = [bronze_dark, bronze, bronze_hi, gold, gold_hi, patina, patina_hi, cavity]
+
+	# Stacked, overlapping bronze shells form a heavy temple-bell silhouette:
+	# narrow crown, swelling shoulder, waist and outward-flared mouth.
+	_mi(body, _cyl(0.83, 1.035, 0.72, 18), bronze, Vector3(0.0, 1.23, 0.0))
+	_mi(body, _cyl(0.69, 0.83, 0.58, 18), bronze_hi, Vector3(0.0, 1.79, 0.0))
+	_mi(body, _cyl(0.47, 0.69, 0.50, 18), bronze, Vector3(0.0, 2.27, 0.0))
+	_mi(body, _sph(0.49, 14), bronze_hi, Vector3(0.0, 2.57, 0.0), Vector3.ZERO, Vector3(1.0, 0.72, 1.0))
+	_mi(body, _cyl(0.97, 0.99, 0.035, 18), cavity, Vector3(0.0, 0.846, 0.0))
+	# Gilded, visibly thick toroidal lip around the open mouth.
+	_mi(body, _tor(0.89, 1.06, 28), bronze_dark, Vector3(0.0, 0.875, 0.0), Vector3.ZERO, Vector3(1.0, 0.42, 1.0))
+	_mi(body, _tor(0.88, 1.025, 28), gold, Vector3(0.0, 0.900, 0.0), Vector3.ZERO, Vector3(1.0, 0.34, 1.0))
+
+	# Raised gilded belts and verdigris relief bands wrap all the way around.
+	var bands: Array = [[2.46, 0.46, 0.51, patina], [2.22, 0.49, 0.54, gold], [2.03, 0.67, 0.72, patina_hi], [1.83, 0.70, 0.75, gold], [1.58, 0.80, 0.86, patina], [1.34, 0.86, 0.91, gold], [1.08, 0.94, 0.99, bronze_dark]]
+	for bi3 in range(bands.size()):
+		var band: Array = bands[bi3]
+		_mi(body, _tor(float(band[1]), float(band[2]), 26), band[3], Vector3(0.0, float(band[0]), 0.0), Vector3.ZERO, Vector3(1.0, 0.36, 1.0))
+
+	# Rows of rounded bronze/gold studs around the body (real small spheres).
+	var stud_rows: Array = [[2.31, 10, 0.0], [2.12, 12, 0.15], [1.93, 12, 0.0], [1.70, 14, 0.12], [1.48, 14, 0.0]]
+	for row_i in range(stud_rows.size()):
+		var row: Array = stud_rows[row_i]
+		var sy: float = float(row[0])
+		var count: int = int(row[1])
+		var rr: float = _temple_body_radius(sy) + 0.045
+		for si3 in range(count):
+			var sa: float = TAU * (float(si3) + float(row[2])) / float(count)
+			var sp := Vector3(cos(sa) * rr, sy, sin(sa) * rr)
+			_mi(body, _sph(0.054 if row_i < 2 else 0.060, 10), gold if (si3 + row_i) % 3 != 0 else patina_hi, sp)
+
+	# Front-facing embossed medallion and paired cloud scrolls remain legible
+	# from the strategy camera while being true relief geometry.
+	_mi(body, _tor(0.145, 0.215, 24), gold_hi, Vector3(0.0, 1.77, 0.805), Vector3(PI * 0.5, 0.0, 0.0), Vector3(1.0, 1.0, 0.62))
+	_mi(body, _sph(0.105, 12), patina_hi, Vector3(0.0, 1.77, 0.835), Vector3.ZERO, Vector3(1.0, 1.0, 0.46))
+	_mi(body, _sph(0.060, 10), gold_hi, Vector3(0.0, 1.77, 0.865), Vector3.ZERO, Vector3(1.0, 1.0, 0.50))
+	for side in [-1.0, 1.0]:
+		_mi(body, _tor(0.075, 0.135, 20), gold, Vector3(side * 0.235, 1.62, 0.795), Vector3(PI * 0.5, 0.0, side * 0.28), Vector3(1.0, 1.0, 0.50))
+		_mi(body, _sph(0.055, 10), patina_hi, Vector3(side * 0.235, 1.62, 0.825))
+
+	# Two heavy upright crown loops with a central luminous finial.
+	for side in [-1.0, 1.0]:
+		_mi(body, _tor(0.12, 0.195, 22), bronze_dark, Vector3(side * 0.19, 3.005, 0.0), Vector3(PI * 0.5, 0.0, side * 0.18))
+		_mi(body, _tor(0.13, 0.178, 22), gold, Vector3(side * 0.19, 3.005, 0.018), Vector3(PI * 0.5, 0.0, side * 0.18))
+	_mi(body, _sph(0.125, 12), gold, Vector3(0.0, 3.085, 0.0), Vector3.ZERO, Vector3(1.0, 0.84, 1.0))
+	_mi(body, _sph(0.062, 10), gold_hi, Vector3(0.0, 3.16, 0.035))
+
+	# Pivoted bronze tongue hangs below the lip so it is visible in flight and
+	# swings with genuine 3D rotation after impact.
+	var tongue_pivot := Node3D.new()
+	tongue_pivot.name = "SwingingTonguePivot"
+	tongue_pivot.position = Vector3(0.0, 0.88, 0.08)
+	body.add_child(tongue_pivot)
+	_rod(tongue_pivot, Vector3.ZERO, Vector3(0.0, -0.43, 0.0), 0.036, bronze_dark)
+	_mi(tongue_pivot, _sph(0.105, 12), gold, Vector3(0.0, -0.46, 0.0))
+	_mi(tongue_pivot, _sph(0.045, 10), gold_hi, Vector3(-0.035, -0.425, 0.075))
+
+	# Ground target sigils live in the same 3D root so they track the bell with
+	# no screen-space projection gap.
+	var target_mat := _temple_mat(Color("#f3c269"), 0.24, 0.30, 1.35, 0.86)
+	var lock_mat := _temple_mat(Color("#ffb14f"), 0.22, 0.24, 1.6, 0.82)
+	var target_ring := _mi(anchor, _tor(0.82, 0.94, 38), target_mat, Vector3(0.0, 0.060, 0.0), Vector3.ZERO, Vector3(1.0, 0.32, 1.0))
+	var lock_ring := _mi(anchor, _tor(0.80, 0.88, 36), lock_mat, Vector3(0.0, 0.066, 0.0), Vector3.ZERO, Vector3(1.0, 0.35, 1.0))
+	var shadow_mat := _temple_mat(Color("#160c0d"), 0.92, 0.0, 0.0, 0.30)
+	var contact_shadow := _mi(anchor, _cyl(0.82, 0.82, 0.008, 28), shadow_mat, Vector3(0.0, 0.018, 0.0))
+
+	var impact_rings: Array = []
+	for rri in range(2):
+		var rim := _temple_mat(Color("#ffd889") if rri == 0 else Color("#f09b46"), 0.24, 0.18, 1.5, 0.0)
+		var rn := _mi(anchor, _tor(0.86, 1.0, 38), rim, Vector3(0.0, 0.075 + 0.015 * float(rri), 0.0), Vector3.ZERO, Vector3(1.0, 0.28, 1.0))
+		rn.visible = false
+		impact_rings.append({"node": rn, "mat": rim})
+
+	return {
+		"root": anchor, "body": body, "materials": mats, "tongue": tongue_pivot,
+		"target": target_ring, "target_mat": target_mat, "lock": lock_ring, "lock_mat": lock_mat,
+		"shadow": contact_shadow, "shadow_mat": shadow_mat, "impact_rings": impact_rings,
+		"impact_seen": false,
+	}
+
+
+func _spawn_temple_floor_chips(world_pos: Vector2, strength: float, seed_value: int) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_value
+	var palette: Array = [Color("#4a3835"), Color("#6d5143"), Color("#987454"), Color("#c89a61"), Color("#3b2f34")]
+	for ci in range(14):
+		var ang: float = rng.randf_range(0.0, TAU)
+		var speed: float = rng.randf_range(82.0, 248.0) * strength
+		var sz: float = rng.randf_range(3.2, 8.2)
+		var mat := _temple_mat(palette[rng.randi_range(0, palette.size() - 1)], 0.78, 0.05)
+		var chip := _mi(temple_bell_root, _box(Vector3.ONE), mat)
+		chip.position = w3(world_pos, 0.08)
+		chip.scale = Vector3(sz * SCALE * 1.35, sz * SCALE * 0.48, sz * SCALE * 0.92)
+		chip.rotation = Vector3(rng.randf_range(-0.8, 0.8), rng.randf_range(0.0, TAU), rng.randf_range(-0.8, 0.8))
+		temple_debris.append({
+			"node": chip, "pos": world_pos + Vector2.from_angle(ang) * rng.randf_range(5.0, 22.0),
+			"vel": Vector2.from_angle(ang) * speed, "z": rng.randf_range(3.0, 14.0),
+			"vz": rng.randf_range(190.0, 405.0) * strength,
+			"rot": Vector3(rng.randf_range(-0.8, 0.8), rng.randf_range(0.0, TAU), rng.randf_range(-0.8, 0.8)),
+			"spin": Vector3(rng.randf_range(-7.5, 7.5), rng.randf_range(-4.0, 4.0), rng.randf_range(-7.5, 7.5)),
+			"scale": chip.scale, "age": 0.0, "life": rng.randf_range(0.82, 1.34),
+		})
+	# Real sphere-mesh dust puffs rise and spread from the rim.
+	var dust_mat := _temple_mat(Color("#c5a179"), 0.95, 0.0, 0.0, 0.34)
+	for di in range(9):
+		var da: float = TAU * float(di) / 9.0 + rng.randf_range(-0.22, 0.22)
+		var puff := _mi(temple_bell_root, _sph(1.0, 10), dust_mat.duplicate(), w3(world_pos, 0.13))
+		var ds: float = rng.randf_range(0.07, 0.14)
+		puff.scale = Vector3.ONE * ds
+		temple_dust.append({"node": puff, "vel": Vector3(cos(da) * rng.randf_range(0.36, 0.92), rng.randf_range(0.22, 0.58), sin(da) * rng.randf_range(0.36, 0.92)), "age": 0.0, "life": rng.randf_range(0.42, 0.72), "scale": ds})
+
+
+func _build_temple_crack_view(crack: Dictionary) -> Dictionary:
+	var root := Node3D.new()
+	root.name = "TempleFloorBreak%d" % int(crack.get("seed", 0))
+	var origin: Vector2 = crack.pos
+	root.position = w3(origin, 0.0)
+	temple_bell_root.add_child(root)
+	var dark_mat := _temple_mat(Color("#1c1317"), 0.86, 0.03, 0.0, 0.92)
+	var rim_mat := _temple_mat(Color("#bd8750"), 0.56, 0.08, 0.08, 0.78)
+
+	# A recessed 3D pit: dark low disk, irregular-looking raised rim and two
+	# tilted rubble wedges. All are real meshes under the floor plane.
+	_mi(root, _cyl(0.22, 0.29, 0.032, 12), dark_mat, Vector3(0.0, 0.020, 0.0))
+	_mi(root, _tor(0.205, 0.300, 22), rim_mat, Vector3(0.0, 0.046, 0.0), Vector3.ZERO, Vector3(1.0, 0.34, 1.0))
+	for wedge_i in range(4):
+		var wa: float = TAU * float(wedge_i) / 4.0 + float(int(crack.get("seed", 0)) % 7) * 0.31
+		_mi(root, _box(Vector3(0.13, 0.035, 0.065)), rim_mat, Vector3(cos(wa) * 0.27, 0.060, sin(wa) * 0.27), Vector3(0.0, -wa, 0.16 * sin(wa * 2.0)))
+
+	# Every polyline segment becomes a thin real box laid along the fractured
+	# floor, with occasional lighter chipped edges alongside main fissures.
+	var lines: Array = crack.get("lines", [])
+	for line_i in range(lines.size()):
+		var line: Dictionary = lines[line_i]
+		var pts: PackedVector2Array = line.pts
+		var branch: bool = bool(line.get("branch", false))
+		var width_world: float = maxf(0.018, float(line.width) * SCALE * (0.88 if branch else 1.18))
+		for si3 in range(pts.size() - 1):
+			var wa3: Vector3 = w3(pts[si3], 0.052 + (0.004 if branch else 0.0)) - root.position
+			var wb3: Vector3 = w3(pts[si3 + 1], 0.052 + (0.004 if branch else 0.0)) - root.position
+			var dv: Vector3 = wb3 - wa3
+			var seg_len: float = maxf(0.025, Vector2(dv.x, dv.z).length() + width_world * 0.34)
+			var seg := _mi(root, _box(Vector3(width_world, 0.018, seg_len)), dark_mat, (wa3 + wb3) * 0.5)
+			seg.rotation.y = atan2(dv.x, dv.z)
+			if not branch and si3 % 2 == 0:
+				var shard_mat := rim_mat
+				var shard := _mi(root, _box(Vector3(width_world * 0.36, 0.022, seg_len * 0.62)), shard_mat, (wa3 + wb3) * 0.5 + Vector3(width_world * 0.46, 0.004, 0.0))
+				shard.rotation.y = atan2(dv.x, dv.z)
+	return {"root": root, "dark_mat": dark_mat, "rim_mat": rim_mat}
+
+
+func _sync_temple_bell_3d() -> void:
+	var sim: float = float(game.anim_time)
+	var dt: float = clampf(sim - temple_fx_clock, 0.0, 0.06)
+	temple_fx_clock = sim
+	var st: Dictionary = game.boss_ultimate
+	var active: bool = not st.is_empty() and String(st.get("kind", "")) == "zero_bell"
+	var bells: Array = st.get("data", {}).get("bells", []) if active else []
+	while temple_bell_views.size() < bells.size():
+		temple_bell_views.append(_build_temple_bell_view(temple_bell_views.size()))
+	var t: float = float(st.get("elapsed", 0.0)) if active else 0.0
+	var stage: int = int(st.get("data", {}).get("stage", 1)) if active else 1
+	for i in range(temple_bell_views.size()):
+		var view: Dictionary = temple_bell_views[i]
+		var root: Node3D = view.root
+		if not active or i >= bells.size():
+			root.visible = false
+			continue
+		var bell: Dictionary = bells[i]
+		var age: float = t - float(bell.spawn_t)
+		if not bool(bell.impacted):
+			view.impact_seen = false
+		if age < 0.0 or t > float(bell.vanish_t):
+			root.visible = false
+			continue
+		root.visible = true
+		var pos: Vector2 = bell.pos
+		root.position = w3(pos, 0.0)
+		var radius_world: float = float(bell.radius) * SCALE
+		var visual_scale: float = radius_world / 1.12
+		var body: Node3D = view.body
+		var tongue: Node3D = view.tongue
+		var target_ring: MeshInstance3D = view.target
+		var lock_ring: MeshInstance3D = view.lock
+		var target_mat: StandardMaterial3D = view.target_mat
+		var lock_mat: StandardMaterial3D = view.lock_mat
+		var impact_age: float = t - float(bell.impact_t)
+		var on_ground: bool = impact_age >= 0.0
+		var ring_scale: float = radius_world / 0.94
+		var ring_origin_m: Vector3 = Vector3(0.0, 0.060, 0.0)
+		if not on_ground:
+			var tracking: bool = t <= float(bell.track_until)
+			var lock_u: float = clampf((t - float(bell.track_until)) / maxf(float(bell.impact_t) - float(bell.track_until), 0.01), 0.0, 1.0)
+			var ring_col: Color = Color("#f3c269").lerp(Color("#ef4444"), clampf((t - float(bell.track_until) + 0.08) / 0.20, 0.0, 1.0))
+			var target_pulse: float = 1.0 + 0.035 * sin(t * 12.0 + float(i) * 1.1) if tracking else 1.0
+			target_ring.visible = true
+			target_ring.scale = Vector3(ring_scale * target_pulse, 1.0, ring_scale * target_pulse)
+			target_mat.albedo_color = Color(ring_col.r, ring_col.g, ring_col.b, 0.82)
+			target_mat.emission = ring_col
+			target_mat.emission_energy_multiplier = 1.2 if tracking else 1.8
+			lock_ring.visible = not tracking
+			if not tracking:
+				var shrink_scale: float = ring_scale * lerpf(1.28, 0.92, smoothstep(0.0, 1.0, lock_u))
+				lock_ring.scale = Vector3(shrink_scale, 1.0, shrink_scale)
+				lock_mat.albedo_color = Color(1.0, 0.60, 0.28, 0.58 + 0.34 * lock_u)
+				lock_mat.emission = Color("#ff9d45")
+				lock_mat.emission_energy_multiplier = 1.5 + 1.1 * lock_u
+		else:
+			target_ring.visible = false
+			lock_ring.visible = false
+
+		var shadow: MeshInstance3D = view.shadow
+		shadow.visible = not on_ground or impact_age < 0.55
+		var shadow_mat: StandardMaterial3D = view.shadow_mat
+		var fade: float = 1.0
+		if on_ground:
+			fade = clampf((float(bell.vanish_t) - t) / 0.34, 0.0, 1.0)
+		var base_y: float = 0.04 - 0.84 * visual_scale
+		if not on_ground:
+			var drop_u: float = clampf((t - float(bell.lock_until)) / maxf(float(bell.impact_t) - float(bell.lock_until), 0.01), 0.0, 1.0) if t > float(bell.lock_until) else 0.0
+			var air_h: float = lerpf(1.72, 0.0, drop_u * drop_u)
+			var appear: float = clampf(age / 0.14, 0.0, 1.0)
+			for mat in view.materials:
+				var cm: StandardMaterial3D = mat
+				cm.albedo_color.a = appear
+			body.position = Vector3(0.0, base_y + air_h, 0.0)
+			body.scale = Vector3.ONE * visual_scale
+			body.rotation = Vector3(sin(age * 3.1 + float(i)) * 0.035, sin(age * 4.2 + float(i) * 1.4) * 0.10, sin(age * 4.8 + float(i)) * (0.070 if drop_u <= 0.0 else 0.045 * (1.0 - drop_u)))
+			tongue.rotation = Vector3(sin(age * 5.0 + float(i)) * 0.10, 0.0, sin(age * 6.0) * 0.11)
+			shadow.scale = Vector3.ONE * ring_scale * lerpf(0.56, 1.0, 1.0 - air_h / 1.72 * 0.52)
+			shadow_mat.albedo_color.a = 0.14 + 0.26 * (1.0 - air_h / 1.72)
+		else:
+			var bounce_age: float = clampf(impact_age, 0.0, 0.45)
+			var squash: float = 0.86 + 0.14 * smoothstep(0.0, 0.16, bounce_age) + 0.024 * sin(bounce_age * 22.0) * exp(-bounce_age * 8.0)
+			var wide: float = 1.0 + (1.0 - squash) * 0.42
+			for mat in view.materials:
+				var cm2: StandardMaterial3D = mat
+				cm2.albedo_color.a = fade
+			body.position = Vector3(0.0, base_y, 0.0)
+			body.scale = Vector3(visual_scale * wide, visual_scale * squash, visual_scale * wide)
+			body.rotation = Vector3(0.0, 0.0, sin(impact_age * 15.0) * exp(-impact_age * 4.5) * 0.024)
+			tongue.rotation = Vector3(sin(impact_age * 12.5) * exp(-impact_age * 2.4) * 0.68 * (1.0 if stage == 1 else 0.78), 0.0, sin(impact_age * 9.7 + 0.8) * exp(-impact_age * 2.1) * 0.22)
+			shadow.scale = Vector3.ONE * ring_scale
+			shadow_mat.albedo_color.a = 0.34 * clampf((float(bell.vanish_t) - t) / 0.38, 0.0, 1.0)
+
+		# Two real expanding TorusMesh shockwaves per impact.
+		var impact_rings: Array = view.impact_rings
+		for ri2 in range(impact_rings.size()):
+			var rec: Dictionary = impact_rings[ri2]
+			var ring_node: MeshInstance3D = rec.node
+			var ring_material: StandardMaterial3D = rec.mat
+			var ra: float = impact_age - 0.045 * float(ri2)
+			if not on_ground or ra < 0.0 or ra > 0.36:
+				ring_node.visible = false
+				continue
+			var ru: float = clampf(ra / 0.36, 0.0, 1.0)
+			ring_node.visible = true
+			var rs: float = ring_scale * lerpf(0.68 + 0.10 * float(ri2), 1.48 + 0.20 * float(ri2), smoothstep(0.0, 1.0, ru))
+			ring_node.scale = Vector3(rs, 1.0 + ru * 0.22, rs)
+			ring_material.albedo_color.a = (0.72 if ri2 == 0 else 0.52) * (1.0 - ru)
+			ring_material.emission_energy_multiplier = 1.8 * (1.0 - ru)
+
+		if bool(bell.impacted) and not bool(view.impact_seen):
+			view.impact_seen = true
+			_spawn_temple_floor_chips(pos, 1.12 if stage == 1 else 0.86 + 0.035 * float(i), int(bell.seed))
+
+	# Sync persistent 3D fracture geometry from the gameplay-owned crack records.
+	var live_keys: Dictionary = {}
+	for crack in game.ground_cracks:
+		var key: int = int(crack.get("seed", 0))
+		live_keys[key] = true
+		if not temple_crack_views.has(key):
+			temple_crack_views[key] = _build_temple_crack_view(crack)
+		var cv: Dictionary = temple_crack_views[key]
+		var croot: Node3D = cv.root
+		var cfade: float = clampf((float(crack.life) - float(crack.age)) / 0.8, 0.0, 1.0)
+		croot.visible = cfade > 0.005
+		if croot.visible:
+			var dm: StandardMaterial3D = cv.dark_mat
+			var rm: StandardMaterial3D = cv.rim_mat
+			dm.albedo_color.a = 0.92 * cfade
+			rm.albedo_color.a = 0.78 * cfade
+			rm.emission_energy_multiplier = 0.08 * cfade
+	for key2 in temple_crack_views.keys():
+		if live_keys.has(int(key2)):
+			continue
+		var stale: Dictionary = temple_crack_views[key2]
+		(stale.root as Node3D).queue_free()
+		temple_crack_views.erase(key2)
+
+	# 3D stone chips with gravity, rebounds, tumbling and shrink-out.
+	for di2 in range(temple_debris.size() - 1, -1, -1):
+		var chip: Dictionary = temple_debris[di2]
+		chip.age = float(chip.age) + dt
+		if float(chip.age) >= float(chip.life):
+			(chip.node as MeshInstance3D).queue_free()
+			temple_debris.remove_at(di2)
+			continue
+		chip.pos = Vector2(chip.pos) + Vector2(chip.vel) * dt
+		chip.z = float(chip.z) + float(chip.vz) * dt
+		chip.vz = float(chip.vz) - 860.0 * dt
+		if float(chip.z) <= 0.0 and float(chip.vz) < 0.0:
+			chip.z = 0.0
+			chip.vz = -float(chip.vz) * 0.28
+			chip.vel = Vector2(chip.vel) * 0.56
+			chip.spin = Vector3(chip.spin) * 0.62
+		chip.rot = Vector3(chip.rot) + Vector3(chip.spin) * dt
+		var life_u: float = 1.0 - float(chip.age) / maxf(float(chip.life), 0.01)
+		var chip_node: MeshInstance3D = chip.node
+		chip_node.position = w3(Vector2(chip.pos), 0.06 + maxf(float(chip.z), 0.0) * SCALE)
+		chip_node.rotation = Vector3(chip.rot)
+		chip_node.scale = Vector3(chip.scale) * clampf(life_u * 2.4, 0.0, 1.0)
+	# Real sphere-mesh dust puffs.
+	for dui in range(temple_dust.size() - 1, -1, -1):
+		var dust: Dictionary = temple_dust[dui]
+		dust.age = float(dust.age) + dt
+		if float(dust.age) >= float(dust.life):
+			(dust.node as MeshInstance3D).queue_free()
+			temple_dust.remove_at(dui)
+			continue
+		var dnode: MeshInstance3D = dust.node
+		dnode.position += Vector3(dust.vel) * dt
+		dnode.position.y += 0.08 * dt
+		var du: float = float(dust.age) / maxf(float(dust.life), 0.01)
+		dnode.scale = Vector3.ONE * float(dust.scale) * (1.0 + du * 1.8) * (1.0 - smoothstep(0.62, 1.0, du))

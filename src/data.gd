@@ -1,10 +1,9 @@
 extends RefCounted
 ## 终场铃 · LAST ENCORE — content tables.
-## A run spans three nights. Each new run draws three distinct nights from six
+## A run spans three nights. Each new run draws three distinct nights from seven
 ## and shuffles their order; each night has its own roster, bosses and set.
 ## Numbers here are easy to tune.
 
-const INK := Color("#0a0c15")
 const CREAM := Color("#f4e8ce")
 const GOLD := Color("#f1bd70")
 const ROSE := Color("#ee6876")
@@ -110,9 +109,17 @@ const FLOORS := [
 		"shadow": Color("#050d0b"),
 		"rooms": ["月门花架", "落瓣回廊", "纸月戏台", "藤蔓秋千", "露水镜池", "白蔷薇阶", "夜莺花圃", "风铃廊", "萤灯台", "弯月拱桥", "空花盆", "纸鹤的巢", "静水后台", "最后一轮月"],
 	},
+	{
+		"id": "molten_opera", "title": "熔金歌剧院", "english": "THE MOLTEN OPERA",
+		"tagline": "熔炉还在呼吸，铸好的金面正等待第一声咏叹。",
+		"estimated_time": "6–8 分钟", "difficulty": "★★★☆☆",
+		"bg": Color("#1b1015"), "floor_a": Color("#302027"), "floor_b": Color("#402a2d"),
+		"line": Color("#854539"), "accent": Color("#ff8045"), "accent2": Color("#f9cb76"), "shadow": Color("#180b10"),
+		"rooms": ["炉火门厅", "铆钉廊", "赤铜铸台", "凝金渠", "风箱间", "黑铁阶", "余烬歌台", "熔砂仓", "锻槌走道", "铸钟室", "红铜桥", "冷却池", "炽芯回廊", "熔炉王座"],
+	},
 ]
 
-# 一次演出走三夜；开局从六个主题中不重复地抽三个，顺序也随机。
+# 一次演出走三夜；开局从主题中不重复地抽三个，顺序也随机。
 # 夜次只由它在本局抽取序列里的位置决定，不属于主题本身。
 const RUN_NIGHTS := 3
 const RUN_ACTS := RUN_NIGHTS
@@ -123,7 +130,7 @@ static func night_label(position: int) -> String:
 	return NIGHT_LABELS[clampi(position, 0, NIGHT_LABELS.size() - 1)]
 
 
-const BULLET_SHAPES := ["note", "moon", "gear", "bubble", "mask", "petal"]
+const BULLET_SHAPES := ["note", "moon", "gear", "bubble", "mask", "petal", "gear"]
 
 const CHARS := [
 	{
@@ -330,9 +337,6 @@ const WEAPONS := {
 	},
 }
 
-const WEAPON_POOL := ["horn", "hat", "program", "umbrella", "ladle"]
-
-const SCROLL_ORDER := ["edge", "guile", "poise"]
 const SCROLLS := {
 	"edge": {
 		"name": "朱砂卷轴", "title": "锐气", "stat": "edge", "glyph": "锋",
@@ -363,6 +367,7 @@ const FLOOR_ENEMY_ROSTER := [
 	["drowned_horn", "sunken_cello", "jelly_harp", "falling_anchor", "coral_lantern"],
 	["mask_jester", "ribbon_dancer", "fan_duchess", "mirror_waiter", "champagne_muse"],
 	["briar_ravager", "moth_puppet", "dew_archer", "bellflower_watcher", "wisteria_maid"],
+	["slag_runner", "rivet_sentry", "crucible_crab", "bellows_warden", "anvil_duelist"],
 ]
 const ENEMY_BASE := {
 	# ① 后台回廊
@@ -401,17 +406,17 @@ const ENEMY_BASE := {
 	"dew_archer": {"name": "露珠弓手", "kind": "usher", "hp": 44.0, "speed": 88.0, "radius": 17.0, "contact": 0.0, "dash": 0.0, "bullet": 11.0},
 	"bellflower_watcher": {"name": "风铃花卫", "kind": "alarm", "hp": 34.0, "speed": 98.0, "radius": 16.0, "contact": 0.0, "dash": 17.0, "bullet": 5.0},
 	"wisteria_maid": {"name": "垂藤侍女", "kind": "prompter", "hp": 48.0, "speed": 74.0, "radius": 18.0, "contact": 0.0, "dash": 0.0, "bullet": 6.0},
+	# 熔金歌剧院
+	"slag_runner": {"name": "炉渣跑场", "kind": "heckler", "hp": 42.0, "speed": 114.0, "radius": 17.0, "contact": 9.0, "dash": 0.0, "bullet": 9.0},
+	"rivet_sentry": {"name": "铆钉卫", "kind": "usher", "hp": 44.0, "speed": 81.0, "radius": 18.0, "contact": 0.0, "dash": 0.0, "bullet": 9.0},
+	"crucible_crab": {"name": "坩埚蟹", "kind": "sandbag", "hp": 61.0, "speed": 60.0, "radius": 23.0, "contact": 0.0, "dash": 0.0, "bullet": 10.0},
+	"bellows_warden": {"name": "风箱司炉", "kind": "prompter", "hp": 48.0, "speed": 74.0, "radius": 19.0, "contact": 0.0, "dash": 0.0, "bullet": 9.0},
+	"anvil_duelist": {"name": "铁砧剑伶", "kind": "dancer", "hp": 69.0, "speed": 69.0, "radius": 20.0, "contact": 0.0, "dash": 13.0, "bullet": 11.0},
 }
 
-# Extra light for an optional act: the six entries stay indexed by actual night.
-const FLOOR_ENEMY_HP := [1.15, 1.72, 2.43, 3.22, 4.02, 4.86]
-const FLOOR_ENEMY_DMG := [1.15, 1.34, 1.56, 1.78, 2.02, 2.26]
-const FLOOR_ENEMY_SPEED := [1.02, 1.1, 1.17, 1.25, 1.33, 1.42]
+# 敌人行动时钟的统一步调倍率；与抽到的夜晚无关。
 const ENEMY_TEMPO := 1.12
-const PUPPET_MAX_PER_ROOM := [1, 1, 2, 2, 3, 3]
-const CHIP_HEAL_RATIO := 0.35
-const CHIP_HEAL_BASE := 4
-const CHIP_HEAL_STEP := 3
+
 # 小怪数量只由本场演出的幕次（第一/二/三夜）决定，与抽到哪一夜无关。
 const ROOM_ENEMY_COUNTS := [[4, 6], [6, 8], [6, 10]]
 const BOSS_SUPPORT := [
@@ -421,6 +426,7 @@ const BOSS_SUPPORT := [
 	["jelly_harp", "drowned_horn"],
 	["mask_jester", "fan_duchess"],
 	["dew_archer", "moth_puppet"],
+	["rivet_sentry", "slag_runner"],
 ]
 const BOSS_REINFORCE := [
 	["heckler", "usher"],
@@ -429,12 +435,13 @@ const BOSS_REINFORCE := [
 	["sunken_cello", "coral_lantern"],
 	["ribbon_dancer", "mirror_waiter"],
 	["wisteria_maid", "bellflower_watcher"],
+	["crucible_crab", "bellows_warden"],
 ]
 # 头目血量按本场幕次结算：随机到哪一夜都使用同一套递增阶梯。
 const BOSS_HP_BY_ACT := [
-	{"mini": 560.0, "big": 1200.0},
-	{"mini": 800.0, "big": 1720.0},
-	{"mini": 1040.0, "big": 2240.0},
+	{"mini": 620.0, "big": 1320.0},
+	{"mini": 880.0, "big": 1900.0},
+	{"mini": 1140.0, "big": 2480.0},
 ]
 
 const BOSSES := [
@@ -498,31 +505,24 @@ const BOSSES := [
 			"hp": 2320.0, "radius": 55.0, "speed": 86.0, "contact": 13.0, "bullet": 18.0, "dash": 22.0,
 		},
 	},
+	{
+		"mini": {
+			"name": "铸纹监工", "title": "铸台小头目", "pattern": "forge_mini", "model": "forge_foreman",
+			"hp": 820.0, "radius": 36.0, "speed": 118.0, "contact": 12.0, "bullet": 16.0, "dash": 0.0,
+		},
+		"big": {
+			"name": "熔炉歌皇", "title": "熔金场主", "pattern": "forge_boss", "model": "furnace_sovereign",
+			"hp": 1850.0, "radius": 55.0, "speed": 79.0, "contact": 13.0, "bullet": 17.0, "dash": 0.0,
+		},
+	},
 ]
 
 const ARENA := Rect2(34.0, 84.0, 1212.0, 1212.0)
 
-# Draw order / reward card geometry (1280 × 720 design space).
-const MENU_CARD_W := 352.0
-const MENU_CARD_H := 432.0
-const MENU_CARD_GAP := 18.0
-const MENU_CARD_Y := 180.0
 const REWARD_CARD_W := 322.0
 const REWARD_CARD_H := 304.0
 const REWARD_CARD_GAP := 26.0
 const REWARD_CARD_Y := 244.0
-
-# Connected seven-room routes on a 4 x 3 backstage floor plan.  Every route is
-# turned and mirrored at random when a night is generated, so the same act
-# changes its shape from run to run while keeping rooms 3 and 7 as bosses.
-const MAP_TEMPLATES := [
-	{"name": "之字回廊", "points": [Vector2i(0, 2), Vector2i(1, 2), Vector2i(1, 1), Vector2i(2, 1), Vector2i(2, 0)]},
-	{"name": "折角长廊", "points": [Vector2i(0, 0), Vector2i(1, 0), Vector2i(2, 0), Vector2i(2, 1), Vector2i(2, 2)]},
-	{"name": "绕柱回折", "points": [Vector2i(1, 2), Vector2i(0, 2), Vector2i(0, 1), Vector2i(1, 1), Vector2i(1, 0)]},
-	{"name": "倒悬深井", "points": [Vector2i(1, 0), Vector2i(2, 0), Vector2i(2, 1), Vector2i(1, 1), Vector2i(0, 1)]},
-	{"name": "双折小径", "points": [Vector2i(0, 1), Vector2i(0, 2), Vector2i(1, 2), Vector2i(2, 2), Vector2i(2, 1)]},
-	{"name": "错层阶梯", "points": [Vector2i(1, 2), Vector2i(2, 2), Vector2i(2, 1), Vector2i(1, 1), Vector2i(1, 0)]},
-]
 
 # ---------- 演员成长：每位演员三条路，等级 1 / 3 / 5 各解锁一条 ----------
 const MAX_CHAR_LEVEL := 5
@@ -595,26 +595,6 @@ const SKILL_SETS := {
 	],
 }
 
-# Legacy linear route sets kept for reference. The live game uses the connected
-# backstage floor plans in FLOOR_LAYOUTS below.
-const FLOOR_ROUTE_POOLS := [
-	[
-		{"name": "折幕回廊", "points": [Vector2i(0, 0), Vector2i(0, 1), Vector2i(1, 1), Vector2i(1, 0), Vector2i(2, 0), Vector2i(2, 1), Vector2i(3, 1)]},
-		{"name": "吊杆长径", "points": [Vector2i(0, 0), Vector2i(0, 1), Vector2i(0, 2), Vector2i(1, 2), Vector2i(2, 2), Vector2i(3, 2), Vector2i(3, 1)]},
-		{"name": "道具间环道", "points": [Vector2i(0, 1), Vector2i(0, 2), Vector2i(1, 2), Vector2i(2, 2), Vector2i(3, 2), Vector2i(3, 1), Vector2i(3, 0)]},
-	],
-	[
-		{"name": "悬席折梯", "points": [Vector2i(0, 0), Vector2i(0, 1), Vector2i(0, 2), Vector2i(1, 2), Vector2i(2, 2), Vector2i(2, 1), Vector2i(3, 1)]},
-		{"name": "倒吊长廊", "points": [Vector2i(0, 1), Vector2i(0, 2), Vector2i(1, 2), Vector2i(1, 1), Vector2i(2, 1), Vector2i(2, 0), Vector2i(3, 0)]},
-		{"name": "镜面包厢", "points": [Vector2i(0, 1), Vector2i(1, 1), Vector2i(1, 2), Vector2i(2, 2), Vector2i(2, 1), Vector2i(3, 1), Vector2i(3, 0)]},
-	],
-	[
-		{"name": "钟摆回环", "points": [Vector2i(0, 0), Vector2i(0, 1), Vector2i(1, 1), Vector2i(1, 2), Vector2i(2, 2), Vector2i(2, 1), Vector2i(3, 1)]},
-		{"name": "擒纵迷宫", "points": [Vector2i(0, 1), Vector2i(0, 2), Vector2i(1, 2), Vector2i(2, 2), Vector2i(2, 1), Vector2i(2, 0), Vector2i(3, 0)]},
-		{"name": "游丝迷径", "points": [Vector2i(0, 1), Vector2i(1, 1), Vector2i(2, 1), Vector2i(2, 2), Vector2i(3, 2), Vector2i(3, 1), Vector2i(3, 0)]},
-	],
-]
-
 # Three big, connected backstage floor plans. Adjacency is automatic: any two
 # rooms sharing an edge are joined by a real corridor. Branches and loops mean
 # a player can choose a route and skip whole side rooms. 'S' is the entrance;
@@ -627,6 +607,13 @@ const FLOOR_LAYOUTS := [
 	{"name": "折梯双道", "rows": ["S.#..", "####.", ".#.#.", ".####"]},
 	{"name": "游丝迷径", "rows": ["S###.", "#.#..", "###..", "..#..", "####."]},
 	{"name": "十字幕间", "rows": ["S.#..", "####.", ".#.#.", ".####", "...#."]},
+]
+
+# The foundry has a continuous casting line and a return loop around its
+# furnace. Every cell is connected by an orthogonal passage.
+const FOUNDRY_LAYOUTS := [
+	{"name": "双炉回路", "rows": ["S####", "#...#", "#####", "..#.."]},
+	{"name": "铸线回廊", "rows": ["S####", "..#.#", "###.#", "#...#"]},
 ]
 
 # C 方案「戏路」：每一位演员独享三条三幕式成长路线。每取得一次戏路，
@@ -652,7 +639,7 @@ const ACTOR_PATHS := {
 			"line": "最好的返场，是让观众还没缓过来。",
 			"levels": [
 				{"name": "余拍返场", "desc": "余拍每命中 1 名敌人，主动技能冷却缩短 0.3 秒。"},
-				{"name": "连演", "desc": "施放主动技能后 4 秒内普攻间隔 -18%，并立刻获得 2 层跟拍。"},
+				{"name": "连演", "desc": "施放主动技能后 4 秒内普攻间隔 -18%。"},
 				{"name": "安可", "desc": "施放技能时额外触发一次大余拍：范围 +35%，不占普攻计数。"},
 			]},
 	],
@@ -772,3 +759,43 @@ const ACTOR_PATHS := {
 			]},
 	],
 }
+
+
+# ---------- 后台杂物：道具间与茶寮里带走的被动遗物 ----------
+# 只在本轮演出里生效，不跨局继承；同一件杂物不会重复出现。效果写在
+# game.gd 的 `_has_trinket(id)` 钩子上：数值改动、闪步落地、清房、修整等。
+const TRINKETS := [
+	{"id": "stub", "name": "加演票根", "glyph": "票", "color": Color("#f3c16c"),
+		"tag": "杂物 · 彩筹", "desc": "每清空一间戏台，\n额外得到 1 枚彩筹。"},
+	{"id": "teapot", "name": "恒温茶壶", "glyph": "壶", "color": Color("#7dd7a0"),
+		"tag": "杂物 · 修整", "desc": "每一夜第一次修整\n不再花费彩筹。"},
+	{"id": "boots", "name": "厚底台靴", "glyph": "靴", "color": Color("#7fc3f0"),
+		"tag": "杂物 · 闪步", "desc": "闪步的冷却缩短 15%。"},
+	{"id": "rope", "name": "吊杆拉绳", "glyph": "绳", "color": Color("#f3c16c"),
+		"tag": "杂物 · 击退", "desc": "所有击退效果提高 25%。"},
+	{"id": "buzzer", "name": "倒彩哨子", "glyph": "哨", "color": Color("#ee6876"),
+		"tag": "杂物 · 反击", "desc": "受伤后的 3 秒内，\n下一次普通攻击伤害 +80%。"},
+	{"id": "spotlight", "name": "失灵的追光", "glyph": "追", "color": Color("#7fc3f0"),
+		"tag": "杂物 · 闪步", "desc": "闪步落地时炸开一圈追光：\n灼伤并眩晕周围的敌人。"},
+	{"id": "playbill", "name": "排错的节目单", "glyph": "目", "color": Color("#7fc3f0"),
+		"tag": "杂物 · 技能", "desc": "每场战斗第一次施放技能，\n返还 40% 冷却。"},
+	{"id": "mask", "name": "无面面具", "glyph": "面", "color": Color("#7dd7a0"),
+		"tag": "杂物 · 保命", "desc": "每进一间新戏台，\n第一次受到的伤害改为 1 秒无敌。"},
+	{"id": "stopwatch", "name": "催场秒表", "glyph": "表", "color": Color("#f3c16c"),
+		"tag": "杂物 · 技能", "desc": "主动技能冷却缩短 12%。"},
+	{"id": "candy", "name": "谢幕糖", "glyph": "糖", "color": Color("#7dd7a0"),
+		"tag": "杂物 · 回复", "desc": "每进入一间新戏台，\n回复 8 点生命。"},
+	{"id": "ledger", "name": "副券存根", "glyph": "根", "color": Color("#f3c16c"),
+		"tag": "杂物 · 伤害", "desc": "每持有 8 枚彩筹，\n普通攻击伤害 +4%（最多 +20%）。"},
+	{"id": "gloves", "name": "白手套", "glyph": "套", "color": Color("#ee6876"),
+		"tag": "杂物 · 处决", "desc": "对生命低于 30% 的敌人\n伤害提高 25%。"},
+	{"id": "bell", "name": "加演的场铃", "glyph": "铃", "color": Color("#f3c16c"),
+		"tag": "杂物 · 连击", "desc": "连击达到 12 时额外回复 3 点生命，\n并立刻刷新闪步。"},
+]
+
+
+static func trinket(id: String) -> Dictionary:
+	for t in TRINKETS:
+		if String(t.id) == id:
+			return t
+	return {}

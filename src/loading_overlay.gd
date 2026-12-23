@@ -6,6 +6,8 @@ extends Node2D
 ## The caller drives the real progress with begin_loading() / set_loading() and
 ## closes the interlude explicitly with end_loading().
 
+const I18N = preload("res://src/i18n.gd")
+
 const W := 1280.0
 const H := 720.0
 const RULE_L := 72.0
@@ -21,8 +23,6 @@ const CREAM := Color("#f4e8ce")
 const BLUE_GRAY := Color("#a9bdd7")
 const SOFT := Color("#8799b1")
 const DEEP := Color("#070b15")
-const DEEP_LOW := Color("#05080f")
-const GOLD_HUSH := Color("#e6c690")
 ## 本轮共享的中性标签：不读单夜 difficulty，也不显示星星。
 const RUN_DIFFICULTY_LABEL := "本轮统一"
 
@@ -242,6 +242,9 @@ func _refresh_text_layout() -> void:
 		_title = "即将开幕"
 	if _tagline.is_empty():
 		_tagline = "灯光已暖，静候开幕。"
+	# Translate once here so measuring and wrapping happen on the displayed text.
+	_title = I18N.t(_title)
+	_tagline = I18N.t(_tagline)
 	# Keep the display line generous, then contract long titles rather than clipping.
 	_title_size = 72
 	var tw: float = _f_display.get_string_size(_title, HORIZONTAL_ALIGNMENT_LEFT, -1, _title_size).x
@@ -421,7 +424,7 @@ func _draw_header(enter: float) -> void:
 	if enter <= 0.001:
 		return
 	var slide := (1.0 - enter) * 10.0
-	var eye_cn := "%s  ·  即将揭幕" % _chapter
+	var eye_cn := I18N.t("%s  ·  即将揭幕" % _chapter)
 	var eye_en := "NOW ENTERING   ·   NIGHT %02d / %02d" % [clampi(_act_i + 1, 1, _act_count), _act_count]
 	var fsize_cn := 18
 	var fsize_en := 13
@@ -477,18 +480,19 @@ func _draw_info(enter: float) -> void:
 	var label_col := _alpha(SOFT.lerp(CREAM, 0.14), 0.80 * enter)
 	var value_col := _alpha(CREAM, 0.97 * enter)
 	# left — 时间
-	var lab1 := "时间"
+	var lab1 := I18N.t("时间")
 	draw_string(_f_sans, Vector2(CONTENT_L, y + 8.0), lab1, HORIZONTAL_ALIGNMENT_LEFT, -1, 17, label_col)
 	var lw: float = _f_sans.get_string_size(lab1, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x
 	var vx := CONTENT_L + lw + 16.0
 	# 每帧从本局累计计时现读，计时若推进则同帧刷新；计时暂停时自然不动。
 	draw_string(_f_sans, Vector2(vx, y + 11.0), run_time_text(), HORIZONTAL_ALIGNMENT_LEFT, -1, 26, value_col)
 	# right — 难度
-	var lab2 := "难度"
+	var lab2 := I18N.t("难度")
+	var diff_text := I18N.t(_difficulty)
 	var lw2: float = _f_sans.get_string_size(lab2, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x
-	var vw2: float = _f_sans.get_string_size(_difficulty, HORIZONTAL_ALIGNMENT_LEFT, -1, 26).x
+	var vw2: float = _f_sans.get_string_size(diff_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 26).x
 	var value_x: float = CONTENT_R - vw2
-	draw_string(_f_sans, Vector2(value_x, y + 11.0), _difficulty, HORIZONTAL_ALIGNMENT_LEFT, -1, 26, _alpha(CREAM.lerp(_accent2, 0.28), 0.97 * enter))
+	draw_string(_f_sans, Vector2(value_x, y + 11.0), diff_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 26, _alpha(CREAM.lerp(_accent2, 0.28), 0.97 * enter))
 	var label_x: float = value_x - 14.0 - lw2
 	draw_string(_f_sans, Vector2(label_x, y + 8.0), lab2, HORIZONTAL_ALIGNMENT_LEFT, -1, 17, label_col)
 	# hairline ticks flanking the row, aligned to the rule margins
@@ -510,7 +514,7 @@ func _draw_progress(enter: float) -> void:
 	_draw_diamond(Vector2(BAR_X + 7.0, py - 6.0), 5.0, 5.0, _alpha(marker_col, (0.72 + 0.24 * pulse) * enter))
 	if complete:
 		draw_circle(Vector2(BAR_X + 7.0, py - 6.0), 13.0 + 2.0 * pulse, _alpha(_accent2, 0.09 * enter))
-	var phase_text := "幕启 · 入场" if complete else (_phase.strip_edges() if not _phase.strip_edges().is_empty() else "准备舞台")
+	var phase_text := I18N.t("幕启 · 入场" if complete else (_phase.strip_edges() if not _phase.strip_edges().is_empty() else "准备舞台"))
 	var phase_col := _alpha(CREAM.lerp(_accent2, 0.30) if complete else CREAM, 0.95 * enter)
 	draw_string(_f_sans, Vector2(BAR_X + 29.0, py + 1.0), phase_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 20, _alpha(Color("#02050c"), 0.45 * enter))
 	draw_string(_f_sans, Vector2(BAR_X + 29.0, py), phase_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 20, phase_col)
@@ -565,9 +569,9 @@ func _draw_footer(enter: float) -> void:
 	if enter <= 0.001:
 		return
 	var y := FOOT_Y + (1.0 - enter) * 5.0
-	var left_text := "%s  /  共 %d 夜" % [_chapter, _act_count]
+	var left_text := I18N.t("%s  /  共 %d 夜" % [_chapter, _act_count])
 	draw_string(_f_sans, Vector2(BAR_X, y), left_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, _alpha(BLUE_GRAY.lerp(SOFT, 0.25), 0.76 * enter))
-	var right_text := ("守台  ·  %s" % _boss) if not _boss.is_empty() else "终场铃  ·  LAST ENCORE"
+	var right_text := I18N.t(("守台  ·  %s" % _boss) if not _boss.is_empty() else "终场铃  ·  LAST ENCORE")
 	draw_string(_f_sans, Vector2(960.0, y), right_text, HORIZONTAL_ALIGNMENT_RIGHT, 190.0, 14, _alpha(SOFT, 0.70 * enter))
 
 	# Three-night route as small lit nodes.  Current night's node carries accent.
@@ -577,7 +581,7 @@ func _draw_footer(enter: float) -> void:
 	var gap := 38.0
 	var total := 0.0
 	for i in range(count):
-		var text := str(_route[i].get("label", ""))
+		var text := I18N.t(str(_route[i].get("label", "")))
 		total += _f_sans.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
 	if count > 1:
 		total += gap * float(count - 1)
@@ -589,7 +593,7 @@ func _draw_footer(enter: float) -> void:
 	var prev_x := -1.0
 	for i in range(count):
 		var item: Dictionary = _route[i]
-		var text := str(item.get("label", ""))
+		var text := I18N.t(str(item.get("label", "")))
 		var text_w: float = _f_sans.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
 		var cx := cursor + text_w * 0.5
 		if prev_x >= 0.0:
